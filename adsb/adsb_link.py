@@ -4,7 +4,7 @@ iPhone app). Receive only: a phone can look, never change anything on the Pi. St
 
   ws://<pi>:8766/ws          home network, or the Pi's Tailscale address (the phone runs the Tailscale app)
 
-Pairing works like MeshHop's phone app: the Pi shows a QR code (ADS-B screen: P, or `sudo adsb-pair` over SSH)
+Pairing works like MeshHop's phone app: the Pi shows a QR code (ADS-B screen: F2, or `sudo adsb-pair` over SSH)
 holding adsbterm://pair?code=..&lan=IP:PORT[&ts=TAILSCALE:PORT]&name=PI. The phone sends the one-time code and gets a
 long-lived token (the Pi keeps only its SHA-256). Protocol in adsb/PHONE-API.md.
 
@@ -413,7 +413,7 @@ class Link:
                     c.close()
                 rep = {"ok": True, "forgot": n}
                 log("forgot", n, "phone(s)")
-            elif op == "set_location":                  # from the screen app's Location card (G)
+            elif op == "set_location":                  # from the screen app's Location card (F3)
                 rep = self.set_location(req, {"name": "Pi screen"})
                 rep["ok"] = bool(rep.get("ok"))
             elif op == "list":

@@ -18,8 +18,9 @@ readsb is built from source (wiedehopf, pinned tag) because Debian's package has
 
 **Screen app** (`/opt/apps/adsb`, "WingSpy" in the launcher menu, installed by the same script): a radar
 of planes with a position and a table of everything heard (callsign, altitude, speed, distance, direction, climb,
-squawk). Up/Down select, PgUp/PgDn page, +/- range (5-300 nm), S sort, L labels, click a plane or a row, Esc back to the
-menu. Distances need the receiver location: press G to type it (or set it from the WingSpy app, or `--lat/--lon`);
+squawk). Up/Down select, PgUp/PgDn page, +/- range (5-300 nm), F2 pair a phone, F3 location, F4 sort, F5 labels (the
+function-key bar at the bottom is clickable too), click a plane or a row, Esc back to the
+menu. Distances need the receiver location: press F3 to type it (or set it from the WingSpy app, or `--lat/--lon`);
 without it the radar centres on the planes heard.
 Redraws once a second. Try it without a Pi: `ADSB_JSON_DIR=<dir with aircraft.json> SDL_VIDEODRIVER=dummy
 ADSB_SHOT=shot.png ADSB_AUTOQUIT=3 python3 adsb/adsb_main.py`.

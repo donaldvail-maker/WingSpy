@@ -11,7 +11,7 @@ sends can change the Pi, except its receiver location (below). Modelled on MeshH
   address also counts as plain ws, so add an ATS exception for it (or allow arbitrary loads for that host).
 
 ## Pairing (once per phone)
-1. On the Pi: ADS-B screen, key **P** (or `sudo adsb-pair` over SSH). QR code:
+1. On the Pi: ADS-B screen, key **F2** (or `sudo adsb-pair` over SSH). QR code:
    `adsbterm://pair?code=<10 chars>&lan=<ip>:8766[&ts=<tailscale ip>:8766]&name=<pi hostname>`
    (`code` single use, 10 minutes, letters A-Z without I/O and digits 2-9).
 2. Phone opens `ws://<lan>/ws` (or `ts`) and sends `{"op":"pair","code":"...","name":"Don's iPhone","id":1}`.

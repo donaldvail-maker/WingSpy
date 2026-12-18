@@ -3,8 +3,9 @@
 background decoder (adsb-readsb). Receive only. Light on purpose for the Pi Zero 2 W: it redraws once a second, or
 when you press something, and sleeps in between.
 
-Keys: Up/Down select a plane, PgUp/PgDn page, + and - radar range, S change the sort, L show labels, P pair a phone
-(shows a QR code for the WingSpy iPhone app), G set the receiver location, Esc quit to the launcher. Mouse: click a plane on the radar or a row in the table, wheel changes the range."""
+Keys: Up/Down select a plane, PgUp/PgDn page, + and - radar range, F2 pair a phone (shows a QR code for the WingSpy
+iPhone app), F3 set the receiver location, F4 change the sort, F5 show labels, Esc quit to the launcher. Mouse: click
+a plane on the radar or a row in the table, wheel changes the range, the function-key bar at the bottom is clickable."""
 import math
 import os
 import signal
@@ -15,7 +16,7 @@ import pygame
 
 import adsb_data
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 SW, SH = 1280, 720
 BG, PANEL, GRID, FG, DIM = (10, 14, 22), (18, 24, 36), (40, 56, 80), (225, 232, 245), (125, 138, 160)
 ACCENT, SEL, WARN, BAD = (90, 200, 250), (255, 214, 90), (240, 170, 90), (240, 80, 80)
@@ -26,6 +27,8 @@ COLS = [("Callsign", 0), ("Alt ft", 120), ("Kt", 215), ("NM", 270), ("Dir", 330)
         ("Hex", 500)]
 ROWS = 19
 COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+FKEYS = [("F2", "Pair phone", pygame.K_F2), ("F3", "Location", pygame.K_F3), ("F4", "Sort", pygame.K_F4),
+         ("F5", "Labels", pygame.K_F5), ("+/-", "Range", None), ("Esc", "Launcher", pygame.K_ESCAPE)]
 
 
 def log(*a):
@@ -77,6 +80,7 @@ class App:
         self.center = None
         self.pair = None                # (qr surface or None, url, error text, until) while the pairing card shows
         self.loc = None                 # {"text", "msg", "color", "close_at"} while the Location card shows
+        self.fbar = []                  # (rect, key) of the function-key bar, for clicks
 
     # ---- data ----
     def refresh(self):
@@ -132,7 +136,7 @@ class App:
                 err = "QR library missing (python3-qrcode); pairing link: " + url
         self.pair = (surf, url, err, time.time() + 600)
 
-    # ---- receiver location (G) ----
+    # ---- receiver location (F3) ----
     def open_location(self):
         h = self.snap.home if self.snap else None
         self.loc = {"text": "%.4f, %.4f" % h if h else "", "msg": "", "color": DIM, "close_at": 0}
@@ -175,16 +179,22 @@ class App:
             st["text"] += ch
 
     def key(self, k, ch=""):
+        fkey = k in (pygame.K_F2, pygame.K_F3, pygame.K_F4, pygame.K_F5)
         if self.loc:
-            self.location_key(k, ch)
-            return None
+            if not fkey:
+                self.location_key(k, ch)                     # the box keeps its own Enter/Esc/typing
+                return None
+            self.loc = None                                  # a function key closes the box; F3 just toggles it
+            if k == pygame.K_F3:
+                return None
         if self.pair:                                                # any key closes the pairing card
             self.pair = None
-            return None
-        if k == pygame.K_p:
+            if not fkey or k == pygame.K_F2:
+                return None
+        if k == pygame.K_F2:
             self.start_pairing()
             return None
-        if k == pygame.K_g:
+        if k == pygame.K_F3:
             self.open_location()
             return None
         if k in (pygame.K_ESCAPE, pygame.K_q):
@@ -201,15 +211,19 @@ class App:
             self.range_i = max(self.range_i - 1, 0)              # + zooms in
         elif k in (pygame.K_MINUS, pygame.K_KP_MINUS):
             self.range_i = min(self.range_i + 1, len(RANGES) - 1)
-        elif k == pygame.K_s:
+        elif k == pygame.K_F4:
             self.sort_i = (self.sort_i + 1) % len(adsb_data.SORTS)
             self.rows = adsb_data.sort_planes(self.rows, adsb_data.SORTS[self.sort_i])
             self.top = 0
-        elif k == pygame.K_l:
+        elif k == pygame.K_F5:
             self.labels = not self.labels
         return None
 
     def click(self, x, y, button):
+        if button == 1:
+            for r, k in self.fbar:
+                if k is not None and r.collidepoint(x, y):
+                    return self.key(k)
         if self.loc:
             r = self.loc.get("rects", {})
             if r.get("save") and r["save"].collidepoint(x, y):
@@ -280,7 +294,7 @@ class App:
             return
         pygame.draw.circle(self.scr, FG, (RCX, RCY), 3)
         if not self.snap.home:
-            self.text(self.f_sm, "no receiver location set (G to set it): centred on the planes", WARN, RCX - RR + 10, RCY + RR - 4)
+            self.text(self.f_sm, "no receiver location set (F3 to set it): centred on the planes", WARN, RCX - RR + 10, RCY + RR - 4)
         clip = pygame.Rect(RCX - RR, RCY - RR, 2 * RR, 2 * RR)
         selected = None
         for p in self.snap.planes:
@@ -360,9 +374,28 @@ class App:
                 self.text(self.f_mid, p.emergency(), BAD, SW - 24, y, right=True)
         else:
             self.text(self.f_mid, "Click a plane or use Up/Down for details", DIM, 24, y)
-        self.text(self.f_sm, "Up/Down select   PgUp/PgDn page   +/- range (%d nm)   S sort   L labels   P pair phone   G location   Esc launcher"
-                  % RANGES[self.range_i], DIM, 24, SH - 34)
+        self.draw_fbar()
         self.text(self.f_sm, "v" + VERSION, DIM, SW - 24, SH - 34, right=True)
+
+    def draw_fbar(self):
+        """Function-key bar like MeshTerm's: the key in bold, its label on a bar. Each entry is clickable."""
+        x, y, self.fbar = 24, SH - 38, []
+        for k, lab, code in FKEYS:
+            if k == "+/-":
+                lab = "Range %d nm" % RANGES[self.range_i]
+            elif k == "F4":
+                lab = "Sort: " + adsb_data.SORTS[self.sort_i]
+            elif k == "F5":
+                lab = "Labels " + ("on" if self.labels else "off")
+            ki = self.f_mid.render(k, True, ACCENT)
+            li = self.f_sm.render(lab, True, FG)
+            r = pygame.Rect(x, y, ki.get_width() + li.get_width() + 26, 30)
+            pygame.draw.rect(self.scr, PANEL, r, border_radius=6)
+            pygame.draw.rect(self.scr, GRID, r, 1, border_radius=6)
+            self.scr.blit(ki, (x + 8, y + 5))
+            self.scr.blit(li, (x + 16 + ki.get_width(), y + 8))
+            self.fbar.append((r, code))
+            x = r.right + 10
 
     def draw_pairing(self):
         surf, url, err, until = self.pair
@@ -465,7 +498,7 @@ def main():
                 code = app.key(e.key, e.unicode)
                 dirty = True
             elif e.type == pygame.MOUSEBUTTONDOWN:
-                app.click(e.pos[0], e.pos[1], e.button)
+                code = app.click(e.pos[0], e.pos[1], e.button)
                 dirty = True
         if dirty and code is None:
             app.draw()

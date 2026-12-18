@@ -106,8 +106,23 @@ class AdsbScreenTests(unittest.TestCase):
             self.assertGreater(app.top, 0)                          # scrolled to keep the selection in view
             app.key(pygame.K_MINUS)
             self.assertEqual(adsb_main.RANGES[app.range_i], 100)
-            app.key(pygame.K_s)
+            app.key(pygame.K_s)                                     # old letter keys do nothing now
+            self.assertEqual(app.sort_i, 0)
+            app.key(pygame.K_F4)
             self.assertEqual(adsb_data.SORTS[app.sort_i], "altitude")
+            app.key(pygame.K_F5)
+            self.assertFalse(app.labels)
+            app.key(pygame.K_F3)                                    # location box: typing, F-key closes it
+            self.assertIsNotNone(app.loc)
+            app.key(0, "1")
+            self.assertTrue(app.loc["text"].endswith("1"))
+            app.key(pygame.K_F5)
+            self.assertIsNone(app.loc)
+            self.assertTrue(app.labels)
+            app.draw()                                              # bar entries are clickable
+            r, k = next((r, k) for r, k in app.fbar if k == pygame.K_F4)
+            app.click(r.centerx, r.centery, 1)
+            self.assertEqual(adsb_data.SORTS[app.sort_i], adsb_data.SORTS[2 % len(adsb_data.SORTS)])
             x, y, h = app.dots[0] if app.dots else (0, 0, None)
             app.draw()
             x, y, h = app.dots[0]
