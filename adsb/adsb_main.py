@@ -3,9 +3,12 @@
 background decoder (adsb-readsb). Receive only. Light on purpose for the Pi Zero 2 W: it redraws once a second, or
 when you press something, and sleeps in between.
 
+Dashboard layout in the style of MeshTerm's: a button strip on the left, radar with trails, a card for the selected
+(or nearest) plane, receiver stats with a 30 minute traffic graph, and the plane table.
+
 Keys: Up/Down select a plane, PgUp/PgDn page, + and - radar range, F2 pair a phone (shows a QR code for the WingSpy
 iPhone app), F3 set the receiver location, F4 change the sort, F5 show labels, Esc quit to the launcher. Mouse: click
-a plane on the radar or a row in the table, wheel changes the range, the function-key bar at the bottom is clickable."""
+a plane on the radar or a row in the table, wheel changes the range, the buttons on the left strip are clickable."""
 import math
 import os
 import signal
@@ -16,23 +19,53 @@ import pygame
 
 import adsb_data
 
-VERSION = "0.2.2"
+VERSION = "0.3.0"
 SW, SH = 1280, 720
-BG, PANEL, GRID, FG, DIM = (10, 14, 22), (18, 24, 36), (40, 56, 80), (225, 232, 245), (125, 138, 160)
-ACCENT, SEL, WARN, BAD = (90, 200, 250), (255, 214, 90), (240, 170, 90), (240, 80, 80)
+# Dashboard palette, same family as MeshTerm's dashboard (minimal skin)
+BG, PANEL, EDGE, GRID = (27, 31, 44), (37, 42, 58), (56, 62, 82), (58, 70, 96)
+FG, DIM, FAINT = (226, 230, 244), (150, 158, 184), (104, 112, 138)
+ACCENT, GREEN, AMBER, PURPLE, PINK = (120, 200, 245), (160, 214, 110), (236, 184, 110), (186, 160, 236), (236, 138, 170)
+SEL, WARN, BAD = (255, 214, 90), (236, 184, 110), (240, 90, 100)
+RADAR_IN, RADAR_OUT = (22, 30, 44), (32, 40, 58)
 RANGES = [5, 10, 25, 50, 100, 200, 300]                   # radar radius in nautical miles
-RCX, RCY, RR = 340, 342, 252                              # radar centre and radius in pixels
-TX, TY, ROWH = 690, 104, 26                                # table left, first row, row height
-COLS = [("Callsign", 0), ("Alt ft", 120), ("Kt", 215), ("NM", 270), ("Dir", 330), ("V/S", 385), ("Sqk", 440),
-        ("Hex", 500)]
-ROWS = 19
+RAIL = 92                                                  # left button strip
+RADAR_P = pygame.Rect(104, 64, 572, 644)                   # radar panel
+RCX, RCY, RR = 390, 384, 268                               # radar centre and radius in pixels
+SEL_P = pygame.Rect(688, 64, 284, 236)                     # selected / nearest plane card
+RX_P = pygame.Rect(984, 64, 284, 236)                      # receiver card
+TAB_P = pygame.Rect(688, 312, 580, 396)                    # plane table
+TX, TY, ROWH = TAB_P.x + 18, TAB_P.y + 70, 27             # table left, first row, row height
+COLS = [("CALLSIGN", 0), ("ALT FT", 128), ("KT", 228), ("NM", 284), ("DIR", 352), ("V/S", 408), ("SQK", 482)]
+ROWS = 11
 COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
-FKEYS = [("F2", "Pair phone", pygame.K_F2), ("F3", "Location", pygame.K_F3), ("F4", "Sort", pygame.K_F4),
-         ("F5", "Labels", pygame.K_F5), ("+/-", "Range", None), ("Esc", "Launcher", pygame.K_ESCAPE)]
+FKEYS = [("F2", "Pair", pygame.K_F2), ("F3", "Location", pygame.K_F3), ("F4", "Sort", pygame.K_F4),
+         ("F5", "Labels", pygame.K_F5), ("+", "Zoom in", pygame.K_EQUALS), ("-", "Zoom out", pygame.K_MINUS),
+         ("Esc", "Launcher", pygame.K_ESCAPE)]
+FONT_DIR = "/usr/share/fonts/truetype/dejavu"
+# plane silhouette, nose up, unit size
+PLANE_SHAPE = [(0, -1), (0.11, -0.78), (0.12, -0.25), (0.95, 0.18), (0.95, 0.32), (0.12, 0.12), (0.09, 0.62),
+               (0.38, 0.82), (0.38, 0.93), (0, 0.84)]
+PLANE_SHAPE = PLANE_SHAPE + [(-x, y) for x, y in reversed(PLANE_SHAPE[1:-1])]
+TRAIL_N, TRAIL_S = 16, 8                                   # trail points kept per plane, seconds between points
 
 
 def log(*a):
     print("[adsb %s]" % time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+ALT_STOPS = [(0, (120, 222, 120)), (5000, (160, 214, 110)), (10000, (236, 200, 100)), (20000, (120, 200, 245)),
+             (30000, (140, 150, 250)), (40000, (200, 150, 240))]
+
+
+def alt_rgb(alt):
+    """Colour for an altitude: green low, amber, blue, violet high (smooth between the stops)."""
+    if alt <= ALT_STOPS[0][0]:
+        return ALT_STOPS[0][1]
+    for (a0, c0), (a1, c1) in zip(ALT_STOPS, ALT_STOPS[1:]):
+        if alt <= a1:
+            k = (alt - a0) / (a1 - a0)
+            return tuple(int(c0[i] + (c1[i] - c0[i]) * k) for i in range(3))
+    return ALT_STOPS[-1][1]
 
 
 def alt_color(p):
@@ -42,11 +75,7 @@ def alt_color(p):
         return DIM
     if p.alt is None:
         return FG
-    if p.alt < 10000:
-        return (120, 220, 140)
-    if p.alt < 25000:
-        return ACCENT
-    return (200, 180, 255)
+    return alt_rgb(p.alt)
 
 
 def fmt_alt(p):
@@ -65,10 +94,29 @@ def compass(b):
     return "" if b is None else COMPASS[int((b + 22.5) // 45) % 8]
 
 
+def load_font(bold, size):
+    path = os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf")
+    try:
+        return pygame.font.Font(path, size)
+    except (OSError, pygame.error):
+        return pygame.font.Font(None, int(size * 1.35))
+
+
 class App:
     def __init__(self, scr):
         self.scr = scr
-        self.f_big, self.f_mid, self.f_sm = (pygame.font.Font(None, n) for n in (44, 28, 22))
+        self.f = {n: load_font(b, s) for n, (b, s) in {
+            "hero": (True, 46), "big": (True, 30), "title": (True, 24), "mid": (False, 19), "midb": (True, 19),
+            "sm": (False, 15), "smb": (True, 15), "tiny": (False, 12), "tinyb": (True, 12)}.items()}
+        self.f_big, self.f_mid, self.f_sm = self.f["big"], self.f["mid"], self.f["sm"]
+        self.trails = {}                # hex -> list of (lat, lon), oldest first
+        self.trail_t = 0.0
+        self.history = []               # (time, planes heard) every 30 s, last 30 minutes, for the sparkline
+        self.msg_rate = None            # messages a second
+        self.last_msgs = None
+        self.max_range = 0.0            # farthest plane seen since the app started (nm)
+        self.radar_bg = {}              # cached radar background per range
+        self.base = None                # cached screen background (panels)
         self.range_i = RANGES.index(50)
         self.sort_i = 0
         self.sel = None                 # hex of the selected plane
@@ -93,6 +141,32 @@ class App:
             self.center = (sum(p.lat for p in pos) / len(pos), sum(p.lon for p in pos) / len(pos))
         if self.sel and not any(p.hex == self.sel for p in self.rows):
             self.sel = None
+        self.track_stats(time.time())
+
+    def track_stats(self, now):
+        s = self.snap
+        if self.last_msgs is not None and s.messages >= self.last_msgs[1] and now > self.last_msgs[0]:
+            self.msg_rate = (s.messages - self.last_msgs[1]) / (now - self.last_msgs[0])
+        self.last_msgs = (now, s.messages)
+        if not self.history or now - self.history[-1][0] >= 30:
+            self.history = [h for h in self.history if now - h[0] <= 1800] + [(now, len(s.planes))]
+        for p in s.planes:
+            if p.dist is not None and p.lat is not None:
+                self.max_range = max(self.max_range, p.dist)
+        if now - self.trail_t >= TRAIL_S:
+            self.trail_t = now
+            live = set()
+            for p in s.planes:
+                if p.lat is None:
+                    continue
+                live.add(p.hex)
+                t = self.trails.setdefault(p.hex, [])
+                if not t or t[-1] != (p.lat, p.lon):
+                    t.append((p.lat, p.lon))
+                    del t[:-TRAIL_N]
+            for h in list(self.trails):
+                if h not in live:
+                    del self.trails[h]
 
     # ---- input ----
     def select_step(self, d):
@@ -239,7 +313,7 @@ class App:
         elif button == 5:
             self.range_i = min(self.range_i + 1, len(RANGES) - 1)
         elif button == 1:
-            if x >= TX and y >= TY:
+            if TAB_P.collidepoint(x, y) and y >= TY:
                 i = self.top + (y - TY) // ROWH
                 if 0 <= i < len(self.rows) and (y - TY) // ROWH < ROWS:
                     self.sel = self.rows[i].hex
@@ -254,9 +328,12 @@ class App:
                             self.top = max(0, i - ROWS // 2)
 
     # ---- drawing ----
-    def text(self, font, s, color, x, y, right=False):
+    def text(self, font, s, color, x, y, right=False, center=False):
         img = font.render(s, True, color)
-        self.scr.blit(img, (x - img.get_width(), y) if right else (x, y))
+        if center:
+            self.scr.blit(img, (x - img.get_width() // 2, y))
+        else:
+            self.scr.blit(img, (x - img.get_width(), y) if right else (x, y))
         return img.get_width()
 
     def to_xy(self, lat, lon):
@@ -266,192 +343,417 @@ class App:
         dx = (lon - clon) * 60.0 * math.cos(math.radians(clat))       # nautical miles east
         return RCX + dx / rng * RR, RCY - dy / rng * RR
 
+    def panel(self, surf, r, title, color, right=""):
+        pygame.draw.rect(surf, PANEL, r, border_radius=10)
+        pygame.draw.rect(surf, EDGE, r, 1, border_radius=10)
+        if title:
+            surf.blit(self.f["smb"].render(title, True, color), (r.x + 16, r.y + 12))
+
+    def background(self):
+        """Window background with the empty panels: drawn once and reused every frame."""
+        if self.base is None:
+            b = pygame.Surface((SW, SH))
+            b.fill(BG)
+            pygame.draw.rect(b, (31, 35, 50), (0, 0, RAIL, SH))
+            pygame.draw.line(b, EDGE, (RAIL - 1, 0), (RAIL - 1, SH))
+            self.panel(b, RADAR_P, "RADAR", ACCENT)
+            self.panel(b, SEL_P, "", AMBER)
+            self.panel(b, RX_P, "RECEIVER", GREEN)
+            self.panel(b, TAB_P, "PLANES", PURPLE)
+            self.base = b
+        self.scr.blit(self.base, (0, 0))
+
+    def draw_rail(self):
+        """Left strip like MeshTerm's dashboard: logo, then one button per function key. All clickable."""
+        cx = RAIL // 2
+        self.draw_icon_plane(cx, 30, 15, ACCENT, 0)
+        self.text(self.f["tinyb"], "WingSpy", ACCENT, cx, 50, center=True)
+        y, step, self.fbar = 76, 88, []
+        mp = pygame.mouse.get_pos() if pygame.mouse.get_focused() else (-1, -1)
+        for k, lab, code in FKEYS:
+            if k == "F4":
+                lab = adsb_data.SORTS[self.sort_i].capitalize()
+            elif k == "F5":
+                lab = "Labels " + ("on" if self.labels else "off")
+            r = pygame.Rect(8, y, RAIL - 16, step - 10)
+            on = (k == "F2" and self.pair) or (k == "F3" and self.loc) or (k == "F5" and self.labels)
+            if on or r.collidepoint(mp):
+                hl = pygame.Surface(r.size, pygame.SRCALPHA)
+                pygame.draw.rect(hl, (*ACCENT, 40 if on else 18), (0, 0, *r.size), border_radius=14)
+                if on:
+                    pygame.draw.rect(hl, (*ACCENT, 120), (0, 0, *r.size), 2, border_radius=14)
+                self.scr.blit(hl, r.topleft)
+            col = ACCENT if on else DIM
+            self.rail_icon(k, r.centerx, r.y + 30, col)
+            self.text(self.f["tiny"], lab, col, r.centerx, r.y + 52, center=True)
+            self.text(self.f["tiny"], k, FAINT, r.right - 6, r.y + 4, right=True)
+            self.fbar.append((r, code))
+            y += step
+        self.text(self.f["tiny"], "v" + VERSION, FAINT, cx, SH - 20, center=True)
+
+    def rail_icon(self, k, x, y, c):
+        d = pygame.draw
+        if k == "F2":                                                   # QR code
+            for ox, oy in ((-11, -11), (3, -11), (-11, 3)):
+                d.rect(self.scr, c, (x + ox, y + oy, 9, 9), 2)
+            d.rect(self.scr, c, (x + 4, y + 4, 3, 3))
+            d.rect(self.scr, c, (x + 9, y + 9, 3, 3))
+            d.rect(self.scr, c, (x + 4, y + 9, 3, 3))
+        elif k == "F3":                                                 # map pin
+            d.circle(self.scr, c, (x, y - 4), 8, 2)
+            d.polygon(self.scr, c, [(x - 7, y), (x + 7, y), (x, y + 12)])
+            d.circle(self.scr, c, (x, y - 4), 3)
+        elif k == "F4":                                                 # sort bars
+            for i, w in enumerate((22, 16, 10)):
+                d.rect(self.scr, c, (x - 11, y - 9 + i * 8, w, 4), border_radius=2)
+        elif k == "F5":                                                 # tag
+            d.rect(self.scr, c, (x - 12, y - 7, 24, 14), 2, border_radius=4)
+            d.line(self.scr, c, (x - 7, y), (x + 7, y), 2)
+        elif k in ("+", "-"):                                           # magnifier
+            d.circle(self.scr, c, (x - 3, y - 3), 9, 2)
+            d.line(self.scr, c, (x + 4, y + 4), (x + 11, y + 11), 3)
+            d.line(self.scr, c, (x - 7, y - 3), (x + 1, y - 3), 2)
+            if k == "+":
+                d.line(self.scr, c, (x - 3, y - 7), (x - 3, y + 1), 2)
+        else:                                                           # back arrow
+            d.line(self.scr, c, (x - 10, y), (x + 10, y), 3)
+            d.polygon(self.scr, c, [(x - 12, y), (x - 4, y - 7), (x - 4, y + 7)])
+
+    def pill(self, x, y, s, color, dot=True):
+        img = self.f["tinyb"].render(s, True, color)
+        w = img.get_width() + (30 if dot else 18)
+        r = pygame.Rect(x, y, w, 22)
+        bg = pygame.Surface(r.size, pygame.SRCALPHA)
+        pygame.draw.rect(bg, (*color, 38), (0, 0, *r.size), border_radius=11)
+        self.scr.blit(bg, r.topleft)
+        if dot:
+            pygame.draw.circle(self.scr, color, (x + 12, y + 11), 4)
+        self.scr.blit(img, (x + (22 if dot else 9), y + 4))
+        return r.right + 8
+
     def draw_header(self):
         s = self.snap
-        self.text(self.f_big, "ADS-B", ACCENT, 24, 16)
+        x = RAIL + 16
+        x += self.text(self.f["big"], "WingSpy", FG, x, 14) + 18
         if s.ok:
-            status = "%d planes   %d on radar   %s msgs" % (len(s.planes), s.with_pos, "{:,}".format(s.messages))
-            self.text(self.f_mid, status, FG, 160, 24)
+            x = self.pill(x, 22, "DECODER OK", GREEN)
         else:
-            self.text(self.f_mid, s.error, WARN, 160, 24)
-        self.text(self.f_mid, time.strftime("%a %b %d  %H:%M"), DIM, SW - 24, 24, right=True)
-        pygame.draw.line(self.scr, GRID, (0, 62), (SW, 62))
+            x = self.pill(x, 22, "NO DATA" if s.age is None else "DECODER STALE", BAD)
+        x = self.pill(x, 22, "1090 MHz", DIM, dot=False)
+        x = self.pill(x, 22, "LOCATION SET" if s.home else "NO LOCATION  F3", GREEN if s.home else AMBER)
+        if not s.ok and s.error:
+            self.text(self.f["sm"], s.error, WARN, x + 4, 25)
+        t = time.localtime()
+        clock = time.strftime("%I:%M %p", t).lstrip("0")
+        w = self.text(self.f["big"], clock, FG, SW - 16, 14, right=True)
+        self.text(self.f["midb"], time.strftime("%a %b %d", t).replace(" 0", " "), DIM, SW - 32 - w, 22, right=True)
+
+    # ---- radar ----
+    def radar_background(self):
+        rng = RANGES[self.range_i]
+        bg = self.radar_bg.get(rng)
+        if bg is not None:
+            return bg
+        size = 2 * RR + 80
+        o = size // 2
+        bg = pygame.Surface((size, size), pygame.SRCALPHA)
+        for i in range(RR, 0, -4):                                     # soft radial shading, darker in the middle
+            k = i / RR
+            c = tuple(int(RADAR_IN[j] + (RADAR_OUT[j] - RADAR_IN[j]) * k ** 2) for j in range(3))
+            pygame.draw.circle(bg, c, (o, o), i)
+        for frac in (0.25, 0.5, 0.75):
+            n = int(2 * math.pi * RR * frac / 6)
+            for a in range(0, n, 2):                                    # dotted inner rings
+                t0 = 2 * math.pi * a / n
+                p = (o + RR * frac * math.sin(t0), o - RR * frac * math.cos(t0))
+                pygame.draw.circle(bg, GRID, (int(p[0]), int(p[1])), 1)
+        pygame.draw.circle(bg, (78, 92, 124), (o, o), RR, 2)
+        for deg in range(0, 360, 5):                                    # compass ticks on the rim
+            t0 = math.radians(deg)
+            ln = 10 if deg % 30 == 0 else (6 if deg % 10 == 0 else 3)
+            a = (o + RR * math.sin(t0), o - RR * math.cos(t0))
+            b = (o + (RR - ln) * math.sin(t0), o - (RR - ln) * math.cos(t0))
+            pygame.draw.line(bg, (96, 110, 146) if deg % 30 == 0 else GRID, a, b, 2 if deg % 30 == 0 else 1)
+        for deg in range(0, 360, 30):
+            t0 = math.radians(deg)
+            lbl = {0: "N", 90: "E", 180: "S", 270: "W"}.get(deg, "%03d" % deg)
+            f = self.f["smb"] if len(lbl) == 1 else self.f["tiny"]
+            img = f.render(lbl, True, FG if len(lbl) == 1 else FAINT)
+            p = (o + (RR + 18) * math.sin(t0), o - (RR + 18) * math.cos(t0))
+            bg.blit(img, img.get_rect(center=(int(p[0]), int(p[1]))))
+        for frac in (0.25, 0.5, 0.75, 1.0):                             # range labels along the NE diagonal
+            img = self.f["tiny"].render("%g nm" % (rng * frac), True, FAINT)
+            p = (o + RR * frac * 0.7071 + 4, o - RR * frac * 0.7071 - 2)
+            bg.blit(img, img.get_rect(bottomleft=(int(p[0]), int(p[1]))))
+        self.radar_bg = {rng: bg}
+        return bg
 
     def draw_radar(self):
         rng = RANGES[self.range_i]
-        pygame.draw.circle(self.scr, PANEL, (RCX, RCY), RR)
-        for frac in (0.25, 0.5, 0.75, 1.0):
-            pygame.draw.circle(self.scr, GRID, (RCX, RCY), int(RR * frac), 1)
-            ring = rng * frac
-            self.text(self.f_sm, ("%g" % ring) + " nm", DIM, RCX + 4, RCY - int(RR * frac) + 2)
-        pygame.draw.line(self.scr, GRID, (RCX - RR, RCY), (RCX + RR, RCY))
-        pygame.draw.line(self.scr, GRID, (RCX, RCY - RR), (RCX, RCY + RR))
-        for lbl, dx, dy in (("N", 0, -1), ("E", 1, 0), ("S", 0, 1), ("W", -1, 0)):
-            self.text(self.f_mid, lbl, DIM, RCX + dx * (RR + 14) - 7, RCY + dy * (RR + 14) - 9)
+        bg = self.radar_background()
+        self.scr.blit(bg, (RCX - bg.get_width() // 2, RCY - bg.get_height() // 2))
+        self.text(self.f["smb"], "%g nm" % rng, FG, RADAR_P.right - 16, RADAR_P.y + 12, right=True)
+        self.text(self.f["tiny"], "+ / - zoom", FAINT, RADAR_P.right - 16 - self.f["smb"].size("%g nm" % rng)[0] - 10,
+                  RADAR_P.y + 14, right=True)
+        self.draw_legend()
         self.dots = []
         if not self.center:
-            self.text(self.f_mid, "no positions yet", DIM, RCX - 80, RCY + 20)
+            self.text(self.f_mid, "no positions yet", DIM, RCX, RCY + 24, center=True)
             return
-        pygame.draw.circle(self.scr, FG, (RCX, RCY), 3)
-        if not self.snap.home:
-            self.text(self.f_sm, "no receiver location set (F3 to set it): centred on the planes", WARN, RCX - RR + 10, RCY + RR - 4)
-        clip = pygame.Rect(RCX - RR, RCY - RR, 2 * RR, 2 * RR)
-        selected = None
-        for p in self.snap.planes:
-            if p.lat is None:
-                continue
+        if self.snap.home:
+            pygame.draw.circle(self.scr, (*ACCENT,), (RCX, RCY), 5)
+            pygame.draw.circle(self.scr, ACCENT, (RCX, RCY), 10, 1)
+        else:
+            pygame.draw.circle(self.scr, FAINT, (RCX, RCY), 3)
+            self.text(self.f["tiny"], "No receiver location: centred on the planes. F3 sets it.", AMBER, RCX,
+                      RADAR_P.y + 38, center=True)
+        planes = [p for p in self.snap.planes if p.lat is not None]
+        drawn = []
+        for p in planes:
             x, y = self.to_xy(p.lat, p.lon)
-            if math.hypot(x - RCX, y - RCY) > RR:
+            if math.hypot(x - RCX, y - RCY) > RR - 4:
                 continue
+            drawn.append((p, x, y))
             self.dots.append((x, y, p.hex))
+        trail = pygame.Surface((2 * RR, 2 * RR), pygame.SRCALPHA)       # all trails on one layer, faded
+        ox, oy = RCX - RR, RCY - RR
+        for p, x, y in drawn:
+            pts = [self.to_xy(*ll) for ll in self.trails.get(p.hex, [])] + [(x, y)]
+            if len(pts) > 1:
+                c = SEL if p.hex == self.sel else alt_color(p)
+                n = len(pts)
+                for i in range(n - 1):
+                    a = int(40 + 150 * (i + 1) / n)
+                    pygame.draw.line(trail, (*c, a), (pts[i][0] - ox, pts[i][1] - oy),
+                                     (pts[i + 1][0] - ox, pts[i + 1][1] - oy), 2)
+        self.scr.blit(trail, (ox, oy))
+        selected = None
+        for p, x, y in drawn:
             if p.hex == self.sel:
                 selected = (p, x, y)
                 continue
-            self.draw_plane(p, x, y, alt_color(p), clip)
+            self.draw_icon_plane(x, y, 10, alt_color(p), p.track)
+        if self.labels:
+            boxes = []
+            if selected:                                                # keep the selected plane's tag clear
+                p, x, y = selected
+                w = self.f["tinyb"].size(p.label() + ("" if p.alt is None else "  000"))[0]
+                boxes.append(pygame.Rect(int(x) + 12, int(y) - 22, w + 12, 18))
+            for p, x, y in sorted(drawn, key=lambda d: d[0].dist if d[0].dist is not None else 999):
+                if p.hex != self.sel:
+                    self.draw_tag(p, x, y, alt_color(p), boxes)
         if selected:
             p, x, y = selected
-            pygame.draw.circle(self.scr, SEL, (int(x), int(y)), 14, 2)
-            self.draw_plane(p, x, y, SEL, clip, force_label=True)
+            pygame.draw.circle(self.scr, SEL, (int(x), int(y)), 17, 2)
+            self.draw_icon_plane(x, y, 12, SEL, p.track)
+            self.draw_tag(p, x, y, SEL, [], force=True)
 
-    def draw_plane(self, p, x, y, color, clip, force_label=False):
-        t = math.radians(p.track if p.track is not None else 0)
-        pts = []
-        for ang, r in ((0, 10), (2.5, 7), (math.pi, 3), (-2.5, 7)):
-            a = t + ang
-            pts.append((x + r * math.sin(a), y - r * math.cos(a)))
-        if p.track is None:
+    def draw_icon_plane(self, x, y, size, color, track):
+        if track is None and size < 14:
             pygame.draw.circle(self.scr, color, (int(x), int(y)), 4)
-        else:
-            pygame.draw.polygon(self.scr, color, pts)
-        if (self.labels or force_label) and clip.collidepoint(x + 12, y - 8):
-            fl = "" if p.alt is None else " %d" % (p.alt // 100)
-            self.text(self.f_sm, p.label() + fl, color, x + 12, y - 8)
+            return
+        t = math.radians(track or 0)
+        ct, st = math.cos(t), math.sin(t)
+        pts = [(x + size * (px * ct - py * st), y + size * (px * st + py * ct)) for px, py in PLANE_SHAPE]
+        pygame.draw.polygon(self.scr, color, pts)
+        pygame.draw.polygon(self.scr, (15, 18, 28), pts, 1)
 
-    def draw_table(self):
-        pygame.draw.rect(self.scr, PANEL, (TX - 12, 72, SW - TX, SH - 72 - 92))
-        for name, dx in COLS:
-            self.text(self.f_sm, name, DIM, TX + dx, 80)
-        self.top = min(self.top, max(0, len(self.rows) - ROWS))
-        for r, p in enumerate(self.rows[self.top:self.top + ROWS]):
-            y = TY + r * ROWH
-            if p.hex == self.sel:
-                pygame.draw.rect(self.scr, (50, 46, 24), (TX - 8, y - 3, SW - TX - 8, ROWH))
-            c = SEL if p.hex == self.sel else alt_color(p)
-            cells = [p.label(), fmt_alt(p), "" if p.gs is None else "%d" % p.gs,
-                     "" if p.dist is None else "%.1f" % p.dist, compass(p.bearing), fmt_vs(p), p.squawk or "",
-                     p.hex.upper()]
-            for (name, dx), v in zip(COLS, cells):
-                self.text(self.f_mid if name == "Callsign" else self.f_sm, v, c, TX + dx, y + (0 if name == "Callsign" else 3))
-        foot = "sorted by " + adsb_data.SORTS[self.sort_i]
-        if len(self.rows) > ROWS:
-            foot += "   %d-%d of %d" % (self.top + 1, min(self.top + ROWS, len(self.rows)), len(self.rows))
-        self.text(self.f_sm, foot, DIM, SW - 24, TY + ROWS * ROWH + 4, right=True)
-        if not self.rows:
-            self.text(self.f_mid, "listening on 1090 MHz..." if self.snap.ok else "waiting for the decoder",
-                      DIM, TX, TY + 10)
+    def draw_tag(self, p, x, y, color, boxes, force=False):
+        """Callsign and flight level on a small dark tag next to the plane; skipped when it would overlap another."""
+        fl = "" if p.alt is None else "  %03d" % (p.alt // 100)
+        img = self.f["tinyb"].render(p.label() + fl, True, color)
+        r = pygame.Rect(int(x) + 12, int(y) - 22, img.get_width() + 12, 18)
+        if not force:
+            if math.hypot(r.right - RCX, r.centery - RCY) > RR - 6 or r.collidelist(boxes) >= 0:
+                return
+        boxes.append(r)
+        bg = pygame.Surface(r.size, pygame.SRCALPHA)
+        pygame.draw.rect(bg, (12, 15, 24, 200), (0, 0, *r.size), border_radius=5)
+        self.scr.blit(bg, r.topleft)
+        self.scr.blit(img, (r.x + 6, r.y + 2))
 
-    def draw_details(self):
-        y = SH - 84
-        pygame.draw.line(self.scr, GRID, (0, y - 6), (SW, y - 6))
+    def draw_legend(self):
+        x0, y0, w = RADAR_P.x + 70, RADAR_P.bottom - 26, RADAR_P.w - 140
+        self.text(self.f["tiny"], "ALT", FAINT, x0 - 10, y0 - 4, right=True)
+        for i in range(w):
+            c = alt_rgb(40000 * i / w)
+            pygame.draw.line(self.scr, c, (x0 + i, y0), (x0 + i, y0 + 5))
+        for a in (0, 10000, 20000, 30000, 40000):
+            xx = x0 + int(w * a / 40000)
+            self.text(self.f["tiny"], "%dk" % (a // 1000) if a else "0", FAINT, xx, y0 + 7, center=True)
+
+    # ---- cards ----
+    def focus_plane(self):
         p = next((q for q in self.rows if q.hex == self.sel), None)
         if p:
-            parts = [p.label(), "alt " + fmt_alt(p) + " ft"]
-            if p.gs is not None:
-                parts.append("%d kt" % p.gs)
-            if p.track is not None:
-                parts.append("track %03d" % p.track)
-            if p.vrate:
-                parts.append("%+d ft/min" % p.vrate)
-            if p.dist is not None:
-                parts.append("%.1f nm %s" % (p.dist, compass(p.bearing)))
-            if p.squawk:
-                parts.append("squawk " + p.squawk)
-            if p.type:
-                parts.append(p.type)
-            parts.append("heard %.0f s ago" % p.seen)
-            self.text(self.f_mid, "   ".join(parts), SEL, 24, y)
-            if p.emergency():
-                self.text(self.f_mid, p.emergency(), BAD, SW - 24, y, right=True)
-        else:
-            self.text(self.f_mid, "Click a plane or use Up/Down for details", DIM, 24, y)
-        self.draw_fbar()
-        self.text(self.f_sm, "v" + VERSION, DIM, SW - 24, SH - 34, right=True)
+            return p, "SELECTED"
+        near = [q for q in self.rows if q.dist is not None]
+        if near:
+            return min(near, key=lambda q: q.dist), "NEAREST"
+        return (self.rows[0], "LATEST") if self.rows else (None, "SELECTED")
 
-    def draw_fbar(self):
-        """Function-key bar like MeshTerm's: the key in bold, its label on a bar. Each entry is clickable."""
-        x, y, self.fbar = 24, SH - 38, []
-        for k, lab, code in FKEYS:
-            if k == "+/-":
-                lab = "Range %d nm" % RANGES[self.range_i]
-            elif k == "F4":
-                lab = "Sort: " + adsb_data.SORTS[self.sort_i]
-            elif k == "F5":
-                lab = "Labels " + ("on" if self.labels else "off")
-            ki = self.f_mid.render(k, True, ACCENT)
-            li = self.f_sm.render(lab, True, FG)
-            r = pygame.Rect(x, y, ki.get_width() + li.get_width() + 26, 30)
-            pygame.draw.rect(self.scr, PANEL, r, border_radius=6)
-            pygame.draw.rect(self.scr, GRID, r, 1, border_radius=6)
-            self.scr.blit(ki, (x + 8, y + 5))
-            self.scr.blit(li, (x + 16 + ki.get_width(), y + 8))
-            self.fbar.append((r, code))
-            x = r.right + 10
+    def draw_selected(self):
+        r = SEL_P
+        p, title = self.focus_plane()
+        self.text(self.f["smb"], title, AMBER, r.x + 16, r.y + 12)
+        if not p:
+            self.text(self.f_mid, "Click a plane or use Up/Down", DIM, r.x + 16, r.y + 60)
+            return
+        c = SEL if title == "SELECTED" else ACCENT
+        self.text(self.f["tiny"], p.hex.upper() + ("  " + p.type if p.type else ""), FAINT, r.right - 16, r.y + 14, right=True)
+        self.text(self.f["big"], p.label(), c, r.x + 16, r.y + 36)
+        if p.emergency():
+            self.text(self.f["smb"], p.emergency(), BAD, r.right - 16, r.y + 46, right=True)
+        alt = "GROUND" if p.ground else ("-" if p.alt is None else "{:,}".format(int(p.alt)))
+        w = self.text(self.f["hero"], alt, alt_color(p), r.x + 14, r.y + 72)
+        if not p.ground and p.alt is not None:
+            self.text(self.f["mid"], "ft", DIM, r.x + 20 + w, r.y + 96)
+        vs = p.vrate or 0
+        if abs(vs) >= 300:
+            ax, ay = r.right - 30, r.y + 100
+            d = -1 if vs > 0 else 1
+            pygame.draw.polygon(self.scr, GREEN if vs > 0 else PINK, [(ax - 8, ay - 4 * d), (ax + 8, ay - 4 * d), (ax, ay + 8 * d)])
+        rows = [("SPEED", "-" if p.gs is None else "%d kt" % p.gs),
+                ("TRACK", "-" if p.track is None else "%03d°" % p.track),
+                ("V/S", ("%+d" % (vs // 100 * 100)) + " fpm" if vs else "level"),
+                ("RANGE", "-" if p.dist is None else "%.1f nm %s" % (p.dist, compass(p.bearing))),
+                ("SQUAWK", p.squawk or "-"), ("HEARD", "%.0f s ago" % p.seen)]
+        for i, (k, v) in enumerate(rows):
+            x = r.x + 16 + (i % 2) * 136
+            y = r.y + 128 + (i // 2) * 34
+            self.text(self.f["tinyb"], k, FAINT, x, y)
+            self.text(self.f["smb"], v, FG, x, y + 13)
+
+    def draw_receiver(self):
+        r, s = RX_P, self.snap
+        self.text(self.f["tiny"], "since start", FAINT, r.right - 16, r.y + 14, right=True)
+        w = self.text(self.f["hero"], str(len(s.planes)), GREEN, r.x + 14, r.y + 32)
+        self.text(self.f["mid"], "planes", DIM, r.x + 22 + w, r.y + 44)
+        self.text(self.f["sm"], "%d on radar" % s.with_pos, DIM, r.x + 22 + w, r.y + 66)
+        g = pygame.Rect(r.x + 16, r.y + 98, r.w - 32, 40)              # plane count, last 30 minutes
+        pygame.draw.rect(self.scr, (30, 34, 48), g, border_radius=6)
+        h = self.history
+        if len(h) > 1:
+            top = max(5, max(v for _, v in h))
+            t1 = h[-1][0]
+            pts = [(g.right - 4 - (t1 - t) / 1800 * (g.w - 8), g.bottom - 4 - v / top * (g.h - 10)) for t, v in h]
+            pygame.draw.polygon(self.scr, (52, 66, 54), [(pts[0][0], g.bottom - 2)] + pts + [(pts[-1][0], g.bottom - 2)])
+            pygame.draw.lines(self.scr, GREEN, False, pts, 2)
+        self.text(self.f["tiny"], "30 min", FAINT, g.x + 4, g.bottom + 2)
+        self.text(self.f["tiny"], "now", FAINT, g.right - 4, g.bottom + 2, right=True)
+        rate = "-" if self.msg_rate is None else "{:,}".format(int(self.msg_rate))
+        stats = [("MSG/S", rate), ("MAX RANGE", "%.0f nm" % self.max_range if self.max_range else "-"),
+                 ("LOCATION", "%.3f, %.3f" % s.home if s.home else "not set")]
+        for i, (k, v) in enumerate(stats):
+            y = r.y + 164 + i * 22
+            self.text(self.f["tinyb"], k, FAINT, r.x + 16, y + 2)
+            self.text(self.f["smb"], v, FG if v not in ("-", "not set") else AMBER, r.right - 16, y, right=True)
+
+    def draw_table(self):
+        r = TAB_P
+        n = len(self.rows)
+        self.text(self.f["tiny"], "sorted by %s  (F4)" % adsb_data.SORTS[self.sort_i], FAINT, r.right - 16, r.y + 14, right=True)
+        for name, dx in COLS:
+            self.text(self.f["tinyb"], name, FAINT, TX + dx + (14 if name == "CALLSIGN" else 0), r.y + 44)
+        pygame.draw.line(self.scr, EDGE, (r.x + 12, r.y + 62), (r.right - 12, r.y + 62))
+        self.top = min(self.top, max(0, n - ROWS))
+        for i, p in enumerate(self.rows[self.top:self.top + ROWS]):
+            y = TY + i * ROWH
+            if p.hex == self.sel:
+                pygame.draw.rect(self.scr, (70, 62, 34), (r.x + 8, y - 4, r.w - 16, ROWH - 2), border_radius=6)
+            elif i % 2:
+                pygame.draw.rect(self.scr, (41, 46, 63), (r.x + 8, y - 4, r.w - 16, ROWH - 2), border_radius=6)
+            c = alt_color(p)
+            pygame.draw.circle(self.scr, c, (TX + 4, y + 9), 5)
+            tc = SEL if p.hex == self.sel else FG
+            cells = [p.label(), fmt_alt(p), "" if p.gs is None else "%d" % p.gs,
+                     "" if p.dist is None else "%.1f" % p.dist, compass(p.bearing), fmt_vs(p), p.squawk or ""]
+            for (name, dx), v in zip(COLS, cells):
+                if name == "CALLSIGN":
+                    self.text(self.f["smb"], v, tc, TX + dx + 14, y)
+                elif name == "ALT FT":
+                    self.text(self.f["sm"], v, c if p.hex != self.sel else tc, TX + dx, y + 1)
+                elif name == "V/S" and v:
+                    self.text(self.f["sm"], v, GREEN if v[0] == "+" else PINK, TX + dx, y + 1)
+                elif name == "SQK" and p.emergency():
+                    self.text(self.f["smb"], v, BAD, TX + dx, y)
+                else:
+                    self.text(self.f["sm"], v, DIM if p.hex != self.sel else tc, TX + dx, y + 1)
+        if n > ROWS:
+            self.text(self.f["tiny"], "%d-%d of %d   PgUp/PgDn" % (self.top + 1, min(self.top + ROWS, n), n), FAINT,
+                      r.right - 16, r.bottom - 22, right=True)
+        if not self.rows:
+            self.text(self.f_mid, "Listening on 1090 MHz..." if self.snap.ok else "Waiting for the decoder",
+                      DIM, TX, TY + 10)
+
+    # ---- overlays ----
+    def card(self, r, title):
+        shade = pygame.Surface((SW, SH), pygame.SRCALPHA)
+        shade.fill((8, 10, 18, 150))
+        self.scr.blit(shade, (0, 0))
+        pygame.draw.rect(self.scr, PANEL, r, border_radius=14)
+        pygame.draw.rect(self.scr, ACCENT, r, 2, border_radius=14)
+        self.text(self.f["big"], title, FG, r.x + 24, r.y + 18)
 
     def draw_pairing(self):
         surf, url, err, until = self.pair
         if time.time() > until:
             self.pair = None
             return
-        card = pygame.Rect(SW // 2 - 330, 80, 660, 560)
-        pygame.draw.rect(self.scr, PANEL, card, border_radius=12)
-        pygame.draw.rect(self.scr, ACCENT, card, 2, border_radius=12)
-        self.text(self.f_big, "Pair a phone", FG, card.x + 24, card.y + 18)
+        card = pygame.Rect(SW // 2 - 300, 70, 600, 580)
+        self.card(card, "Pair a phone")
         if surf:
-            self.scr.blit(surf, (card.centerx - surf.get_width() // 2, card.y + 70))
+            q = pygame.Rect(0, 0, surf.get_width() + 24, surf.get_height() + 24)
+            q.midtop = (card.centerx, card.y + 70)
+            pygame.draw.rect(self.scr, (255, 255, 255), q, border_radius=10)
+            self.scr.blit(surf, (q.x + 12, q.y + 12))
             left = int(until - time.time())
-            self.text(self.f_sm, "Scan with the WingSpy app on your iPhone. Single use, expires in %d:%02d."
-                      % (left // 60, left % 60), DIM, card.x + 24, card.bottom - 56)
+            self.text(self.f["sm"], "Scan with the WingSpy app on your iPhone.", FG, card.centerx, card.bottom - 76, center=True)
+            self.text(self.f["sm"], "Single use, expires in %d:%02d." % (left // 60, left % 60), DIM, card.centerx,
+                      card.bottom - 54, center=True)
         else:
             self.text(self.f_mid, err[:60], WARN, card.x + 24, card.y + 90)
             if len(err) > 60:
-                self.text(self.f_sm, err[60:150], WARN, card.x + 24, card.y + 124)
-        self.text(self.f_sm, "Any key or click closes this", DIM, card.x + 24, card.bottom - 30)
+                self.text(self.f_sm, err[60:150], WARN, card.x + 24, card.y + 120)
+        self.text(self.f["tiny"], "Any key or click closes this", FAINT, card.centerx, card.bottom - 26, center=True)
 
     def draw_location(self):
         st = self.loc
         if st["close_at"] and time.time() > st["close_at"]:
             self.loc = None
             return
-        card = pygame.Rect(SW // 2 - 330, 170, 660, 330)
-        pygame.draw.rect(self.scr, PANEL, card, border_radius=12)
-        pygame.draw.rect(self.scr, ACCENT, card, 2, border_radius=12)
-        self.text(self.f_big, "Receiver location", FG, card.x + 24, card.y + 18)
+        card = pygame.Rect(SW // 2 - 320, 180, 640, 320)
+        self.card(card, "Receiver location")
         h = self.snap.home if self.snap else None
         self.text(self.f_sm, "Now: " + ("%.4f, %.4f" % h if h else "not set"), DIM, card.x + 24, card.y + 64)
-        self.text(self.f_sm, "Latitude, longitude in degrees (south and west are negative):", DIM, card.x + 24, card.y + 96)
-        box = pygame.Rect(card.x + 24, card.y + 122, card.w - 48, 48)
-        pygame.draw.rect(self.scr, BG, box, border_radius=6)
-        pygame.draw.rect(self.scr, SEL, box, 2, border_radius=6)
-        w = self.text(self.f_big, st["text"], FG, box.x + 12, box.y + 10)
+        self.text(self.f_sm, "Latitude, longitude in degrees (south and west are negative):", DIM, card.x + 24, card.y + 92)
+        box = pygame.Rect(card.x + 24, card.y + 118, card.w - 48, 50)
+        pygame.draw.rect(self.scr, BG, box, border_radius=8)
+        pygame.draw.rect(self.scr, SEL, box, 2, border_radius=8)
+        w = self.text(self.f_big, st["text"], FG, box.x + 14, box.y + 8)
         if int(time.time() * 2) % 2 == 0:
-            pygame.draw.line(self.scr, FG, (box.x + 14 + w, box.y + 10), (box.x + 14 + w, box.bottom - 10), 2)
+            pygame.draw.line(self.scr, FG, (box.x + 18 + w, box.y + 10), (box.x + 18 + w, box.bottom - 10), 2)
         if st["msg"]:
-            self.text(self.f_sm, st["msg"][:80], st["color"], card.x + 24, card.y + 184)
-        save = pygame.Rect(card.right - 284, card.bottom - 72, 120, 44)
-        cancel = pygame.Rect(card.right - 144, card.bottom - 72, 120, 44)
-        for r, lbl, c in ((save, "Save", ACCENT), (cancel, "Cancel", DIM)):
-            pygame.draw.rect(self.scr, c, r, 2, border_radius=8)
-            img = self.f_mid.render(lbl, True, c)
-            self.scr.blit(img, img.get_rect(center=r.center))
+            self.text(self.f_sm, st["msg"][:80], st["color"], card.x + 24, card.y + 182)
+        save = pygame.Rect(card.right - 284, card.bottom - 70, 120, 44)
+        cancel = pygame.Rect(card.right - 144, card.bottom - 70, 120, 44)
+        pygame.draw.rect(self.scr, ACCENT, save, border_radius=10)
+        img = self.f["midb"].render("Save", True, BG)
+        self.scr.blit(img, img.get_rect(center=save.center))
+        pygame.draw.rect(self.scr, DIM, cancel, 2, border_radius=10)
+        img = self.f["midb"].render("Cancel", True, DIM)
+        self.scr.blit(img, img.get_rect(center=cancel.center))
         st["rects"] = {"save": save, "cancel": cancel}
-        self.text(self.f_sm, "Enter saves, Esc cancels", DIM, card.x + 24, card.bottom - 58)
+        self.text(self.f["tiny"], "Enter saves, Esc cancels", FAINT, card.x + 24, card.bottom - 54)
 
     def draw(self):
-        self.scr.fill(BG)
+        self.background()
+        self.draw_rail()
         self.draw_header()
         self.draw_radar()
+        self.draw_selected()
+        self.draw_receiver()
         self.draw_table()
-        self.draw_details()
         if self.pair:
             self.draw_pairing()
         if self.loc:
