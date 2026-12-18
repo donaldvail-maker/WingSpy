@@ -20,7 +20,7 @@ import pygame
 
 import wingspy_data
 
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 SW, SH = 1280, 720
 # Dashboard palette, same family as MeshTerm's dashboard (minimal skin)
 BG, PANEL, EDGE, GRID = (27, 31, 44), (37, 42, 58), (56, 62, 82), (58, 70, 96)
@@ -95,6 +95,56 @@ def compass(b):
     return "" if b is None else COMPASS[int((b + 22.5) // 45) % 8]
 
 
+class SysStats:
+    """CPU use per core, memory and disk of the Pi, from /proc and statvfs. Cheap: read once a second."""
+
+    def __init__(self, proc="/proc", disk="/"):
+        self.proc, self.disk = proc, disk
+        self.prev = {}
+        self.cores = []                 # 0..100 per core
+        self.mem = None                 # (used MB, total MB)
+        self.dsk = None                 # (used GB, total GB)
+
+    def update(self):
+        try:
+            cores = []
+            with open(os.path.join(self.proc, "stat")) as f:
+                for ln in f:
+                    if not ln.startswith("cpu") or ln.startswith("cpu "):
+                        continue
+                    p = ln.split()
+                    v = [int(x) for x in p[1:9]]
+                    idle, total = v[3] + v[4], sum(v)
+                    last = self.prev.get(p[0])
+                    self.prev[p[0]] = (idle, total)
+                    if last and total > last[1]:
+                        cores.append(100.0 * (1 - (idle - last[0]) / (total - last[1])))
+                    else:
+                        cores.append(0.0)
+            self.cores = cores
+        except (OSError, ValueError, IndexError):
+            self.cores = []
+        try:
+            m = {}
+            with open(os.path.join(self.proc, "meminfo")) as f:
+                for ln in f:
+                    k, v = ln.split(":", 1)
+                    m[k] = int(v.split()[0])
+            self.mem = ((m["MemTotal"] - m["MemAvailable"]) / 1024, m["MemTotal"] / 1024)
+        except (OSError, ValueError, KeyError):
+            self.mem = None
+        try:
+            st = os.statvfs(self.disk)
+            tot = st.f_blocks * st.f_frsize / 1e9
+            self.dsk = (tot - st.f_bavail * st.f_frsize / 1e9, tot)
+        except OSError:
+            self.dsk = None
+
+
+def load_color(pct):
+    return GREEN if pct < 60 else (AMBER if pct < 85 else BAD)
+
+
 def settings_path():
     """Where the screen remembers its view (zoom, sort, labels): the launcher's per-app data folder."""
     d = os.environ.get("BANDWAGON_APP_DATA") or os.path.join(os.path.expanduser("~"), ".config", "wingspy")
@@ -141,6 +191,8 @@ class App:
             "sm": (False, 15), "smb": (True, 15), "tiny": (False, 12), "tinyb": (True, 12)}.items()}
         self.f_big, self.f_mid, self.f_sm = self.f["big"], self.f["mid"], self.f["sm"]
         self.trails = {}                # hex -> list of (lat, lon), oldest first
+        self.sys = SysStats()
+        self.sys.update()
         self.trail_t = 0.0
         self.history = []               # (time, planes heard) every 30 s, last 30 minutes, for the sparkline
         self.msg_rate = None            # messages a second
@@ -175,6 +227,7 @@ class App:
         if self.sel and not any(p.hex == self.sel for p in self.rows):
             self.sel = None
         self.track_stats(time.time())
+        self.sys.update()
 
     def track_stats(self, now):
         s = self.snap
@@ -486,10 +539,49 @@ class App:
         x = self.pill(x, 22, "LOCATION SET" if s.home else "NO LOCATION  F3", GREEN if s.home else AMBER)
         if not s.ok and s.error:
             self.text(self.f["sm"], s.error, WARN, x + 4, 25)
+            x += self.f["sm"].size(s.error)[0] + 8
         t = time.localtime()
         clock = time.strftime("%I:%M %p", t).lstrip("0")
         w = self.text(self.f["big"], clock, FG, SW - 16, 14, right=True)
-        self.text(self.f["midb"], time.strftime("%a %b %d", t).replace(" 0", " "), DIM, SW - 32 - w, 22, right=True)
+        w += 16 + self.text(self.f["midb"], time.strftime("%a %b %d", t).replace(" 0", " "), DIM, SW - 32 - w, 22,
+                            right=True)
+        self.draw_sys(x + 12, SW - 16 - w - 28)
+
+    def draw_sys(self, left, right):
+        """Pi load in the free space of the top bar: a bar per CPU core, then memory and disk. Leaves out what
+        does not fit."""
+        st, y = self.sys, 13
+        parts = []
+        if st.cores:
+            parts.append(("cpu", 14 * len(st.cores) + 8))
+        if st.mem:
+            parts.append(("mem", 124))
+        if st.dsk:
+            parts.append(("dsk", 100))
+        while parts and sum(w for _, w in parts) + 18 * (len(parts) - 1) > right - left:
+            parts.pop()
+        x = right - sum(w for _, w in parts) - 18 * max(0, len(parts) - 1)
+        for kind, w in parts:
+            if kind == "cpu":
+                avg = sum(st.cores) / len(st.cores)
+                self.text(self.f["tinyb"], "CPU", FAINT, x, y)
+                self.text(self.f["tinyb"], "%d%%" % round(avg), load_color(avg), x + w, y, right=True)
+                for i, pct in enumerate(st.cores):
+                    bx = x + i * 14
+                    pygame.draw.rect(self.scr, (48, 54, 72), (bx, y + 17, 10, 20), border_radius=2)
+                    h = max(1, int(20 * min(100, pct) / 100))
+                    pygame.draw.rect(self.scr, load_color(pct), (bx, y + 37 - h, 10, h), border_radius=2)
+            else:
+                used, tot = st.mem if kind == "mem" else st.dsk
+                pct = 100 * used / tot if tot else 0
+                lab = "RAM" if kind == "mem" else "DISK"
+                val = ("%d/%d MB" % (used, tot)) if kind == "mem" else ("%.0f/%.0f GB" % (used, tot))
+                self.text(self.f["tinyb"], lab, FAINT, x, y)
+                self.text(self.f["tinyb"], val, FG, x + w, y, right=True)
+                pygame.draw.rect(self.scr, (48, 54, 72), (x, y + 24, w, 8), border_radius=4)
+                pygame.draw.rect(self.scr, load_color(pct), (x, y + 24, max(4, int(w * min(100, pct) / 100)), 8),
+                                 border_radius=4)
+            x += w + 18
 
     # ---- radar ----
     def radar_background(self):

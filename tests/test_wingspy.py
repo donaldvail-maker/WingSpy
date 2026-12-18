@@ -177,5 +177,33 @@ class AdsbScreenTests(unittest.TestCase):
             shutil.rmtree(data, ignore_errors=True)
 
 
+class SysStatsTests(unittest.TestCase):
+    def test_cpu_per_core_memory_disk(self):
+        try:
+            import pygame  # noqa: F401
+        except ImportError:
+            self.skipTest("pygame not installed")
+        import wingspy_main
+        d = tempfile.mkdtemp()
+        try:
+            def stat(c0, c1):
+                with open(os.path.join(d, "stat"), "w") as f:
+                    f.write("cpu  1 0 1 10 0 0 0 0 0 0\ncpu0 %d 0 0 %d 0 0 0 0 0 0\ncpu1 %d 0 0 %d 0 0 0 0 0 0\n"
+                            "intr 1\n" % (c0[0], c0[1], c1[0], c1[1]))
+            with open(os.path.join(d, "meminfo"), "w") as f:
+                f.write("MemTotal:  473088 kB\nMemFree: 10000 kB\nMemAvailable:  188416 kB\n")
+            stat((100, 100), (100, 100))
+            st = wingspy_main.SysStats(proc=d, disk=d)
+            st.update()
+            stat((150, 150), (100, 200))              # core 0: half busy, core 1: idle
+            st.update()
+            self.assertEqual([round(c) for c in st.cores], [50, 0])
+            self.assertEqual(round(st.mem[0]), 278)
+            self.assertEqual(round(st.mem[1]), 462)
+            self.assertIsNotNone(st.dsk)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()
