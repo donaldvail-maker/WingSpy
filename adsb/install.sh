@@ -52,8 +52,9 @@ fi
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 
 if [ "$ACTION" = uninstall ]; then
-    systemctl disable --now adsb-readsb adsb-link 2>/dev/null || true
-    rm -f "$UNIT" /etc/systemd/system/adsb-link.service /usr/local/bin/adsb-pair
+    systemctl disable --now adsb-readsb adsb-link adsb-location.path 2>/dev/null || true
+    rm -f "$UNIT" /etc/systemd/system/adsb-link.service /usr/local/bin/adsb-pair /usr/local/sbin/adsb-apply-location \
+        /etc/systemd/system/adsb-location.service /etc/systemd/system/adsb-location.path
     rm -rf /opt/apps/adsb
     systemctl daemon-reload
     if [ -f "$CONF" ]; then
@@ -119,6 +120,7 @@ fi
 
 # 3. settings (edit $CONF and run: sudo systemctl restart adsb-readsb)
 LOC=""
+[ -f "$CONF" ] && LOC=$(sed -n 's/^ADSB_LOCATION="\(.*\)"/\1/p' "$CONF")    # keep a location set earlier (or from the app)
 [ -n "$LAT" ] && [ -n "$LON" ] && LOC="--lat $LAT --lon $LON"
 cat > "$CONF" <<CFG
 # ADS-B decoder settings (adsb/install.sh). After editing: sudo systemctl restart adsb-readsb
@@ -209,6 +211,28 @@ LINKEOF
 [ -f /opt/sdrterm-launcher/launcher.py ] && python3 /opt/sdrterm-launcher/launcher.py --validate "$APP" || true
 systemctl daemon-reload
 systemctl enable --now adsb-readsb
+# the WingSpy app can set the receiver location: adsb-link writes it to a file, this root unit applies it
+install -m 755 "$SRC/adsb-apply-location" /usr/local/sbin/adsb-apply-location
+cat > /etc/systemd/system/adsb-location.service <<LOCEOF
+[Unit]
+Description=Apply the receiver location sent from the WingSpy app
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/adsb-apply-location
+LOCEOF
+cat > /etc/systemd/system/adsb-location.path <<LOCEOF
+[Unit]
+Description=Watch for a receiver location sent from the WingSpy app
+
+[Path]
+PathChanged=/var/lib/adsb-link/location.json
+
+[Install]
+WantedBy=multi-user.target
+LOCEOF
+systemctl daemon-reload
+systemctl enable --now adsb-location.path
 systemctl enable adsb-link
 systemctl restart adsb-link
 sleep 3

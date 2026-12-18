@@ -25,7 +25,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import adsb_data  # noqa: E402
 
-VERSION = "0.1.1"
+VERSION = "0.2.0"
 PROTO = 1
 PORT = int(os.environ.get("ADSB_LINK_PORT", "8766"))
 DATA = os.environ.get("ADSB_LINK_DATA", "/var/lib/adsb-link")
@@ -249,6 +249,7 @@ def snapshot_msg(snap, op="planes"):
 
 class Link:
     def __init__(self, data_dir=DATA, json_dir=None):
+        self.data_dir = data_dir
         self.tokens = Tokens(os.path.join(data_dir, "tokens.json"))
         self.json_dir = json_dir
         self.conns = set()
@@ -260,7 +261,7 @@ class Link:
         snap = self.read()
         return {"op": "hello", "ok": True, "proto": PROTO, "version": VERSION, "name": socket.gethostname(),
                 "decoder": snap.ok, "home": None if not snap.home else {"lat": snap.home[0], "lon": snap.home[1]},
-                "rates": list(RATES)}
+                "rates": list(RATES), "can_set_location": True}
 
     async def handle(self, reader, writer):
         peer = (writer.get_extra_info("peername") or ("?",))[0]
@@ -317,7 +318,7 @@ class Link:
         rep["re"] = rid
         await c.send(rep)
         self.conns.add(c)
-        st = {"rate": 1, "paused": False}
+        st = {"rate": 1, "paused": False, "name": rec.get("name", "phone")}
         pusher = asyncio.ensure_future(self.push(c, st))
         try:
             while True:
@@ -350,6 +351,8 @@ class Link:
         elif op == "pause":
             st["paused"] = bool(req.get("on", True))
             rep = {"op": op, "ok": True, "on": st["paused"]}
+        elif op == "set_location":
+            rep = self.set_location(req, st)
         elif op == "ping":
             rep = {"op": op, "now": time.time()}
         elif op == "bye":
@@ -358,6 +361,25 @@ class Link:
             rep = {"op": op, "error": "unknown op"}
         rep["re"] = rid
         return rep
+
+    def set_location(self, req, st):
+        """Ask for a new receiver location. adsb-link (user adsb) only writes location.json; a root path unit
+        (adsb-location.path) applies it to the decoder's settings and restarts the decoder."""
+        try:
+            lat, lon = float(req.get("lat")), float(req.get("lon"))
+        except (TypeError, ValueError):
+            return {"op": "set_location", "error": "lat and lon must be numbers"}
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
+            return {"op": "set_location", "error": "location out of range"}
+        lat, lon = round(lat, 4), round(lon, 4)          # about 10 m: plenty for distances
+        path = os.path.join(self.data_dir, "location.json")
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"lat": lat, "lon": lon, "requested": int(time.time()), "by": st.get("name", "phone")}, f)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+        log("location set from", repr(st.get("name")))
+        return {"op": "set_location", "ok": True, "lat": lat, "lon": lon, "pending": True}
 
     async def push(self, c, st):
         """Planes every st["rate"] seconds (unless paused), a ping every PING_EVERY seconds."""

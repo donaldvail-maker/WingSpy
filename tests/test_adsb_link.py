@@ -150,6 +150,51 @@ class LinkTests(unittest.TestCase):
         with open(os.path.join(self.d, "tokens.json")) as f:
             self.assertNotIn(o["paired"]["token"], f.read())
 
+    def test_set_location_writes_file_and_apply_updates_settings(self):
+        async def body(link, port):
+            code = await self.ctl_req("newcode")
+            c = Client()
+            await c.open(port)
+            await c.send({"op": "pair", "code": code["code"], "name": "Don's iPhone", "id": 1})
+            token = (await c.recv())["token"]
+            c.close()
+            c = Client()
+            await c.open(port)
+            await c.send({"op": "hello", "token": token, "id": 2})
+            hello = await c.recv()
+            out = {"hello": hello}
+            await c.send({"op": "set_location", "lat": "abc", "lon": 1, "id": 3})
+            out["bad"] = await c.recv()
+            await c.send({"op": "set_location", "lat": 95, "lon": 1, "id": 4})
+            out["range"] = await c.recv()
+            await c.send({"op": "set_location", "lat": 36.123456, "lon": -119.98765, "id": 5})
+            out["ok"] = await c.recv()
+            c.close()
+            return out
+        o = self.run_with_server(body)
+        self.assertTrue(o["hello"]["can_set_location"])
+        self.assertIn("numbers", o["bad"]["error"])
+        self.assertIn("range", o["range"]["error"])
+        self.assertEqual((o["ok"]["lat"], o["ok"]["lon"], o["ok"]["pending"]), (36.1235, -119.9877, True))
+        loc = os.path.join(self.d, "location.json")
+        with open(loc) as f:
+            d = json.load(f)
+        self.assertEqual((d["lat"], d["lon"], d["by"]), (36.1235, -119.9877, "Don's iPhone"))
+        # the root helper puts it into the decoder settings (test paths: no restart)
+        conf = os.path.join(self.d, "adsb-readsb")
+        with open(conf, "w") as f:
+            f.write('ADSB_SERIAL="1090"\nADSB_LOCATION=""\nADSB_EXTRA="--quiet"\n')
+        import subprocess
+        helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "adsb", "adsb-apply-location")
+        r = subprocess.run([sys.executable, helper, loc, conf], capture_output=True, text=True)
+        self.assertIn("location set", r.stdout)
+        with open(conf) as f:
+            text = f.read()
+        self.assertIn('ADSB_LOCATION="--lat 36.1235 --lon -119.9877"', text)
+        self.assertIn('ADSB_SERIAL="1090"', text)
+        r = subprocess.run([sys.executable, helper, loc, conf], capture_output=True, text=True)
+        self.assertIn("unchanged", r.stdout)
+
     def test_lockout_after_five_bad_tries(self):
         async def body(link, port):
             for i in range(5):
