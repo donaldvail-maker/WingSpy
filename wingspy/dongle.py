@@ -6,11 +6,14 @@ import os
 SYSFS = "/sys/bus/usb/devices"
 RTL_IDS = {("0bda", "2832"), ("0bda", "2838")}      # RTL2832U with and without the "DVB-T" id
 # serials of dongles that belong to another program (the ADS-B decoder writes its stick here); one per line, # comments
-RESERVED_FILE = "/etc/sdrterm/reserved-dongles"
+RESERVED_FILE = "/etc/bandwagon/reserved-dongles"
+OLD_RESERVED_FILE = "/etc/sdrterm/reserved-dongles"      # before the rename; still read until the installers moved it
 
 
 def reserved_serials(path=RESERVED_FILE):
     """Serials the SDR app must leave alone. Empty when the file is missing."""
+    if path == RESERVED_FILE and not os.path.exists(path) and os.path.exists(OLD_RESERVED_FILE):
+        path = OLD_RESERVED_FILE
     try:
         with open(path) as f:
             return {ln.strip() for ln in f if ln.strip() and not ln.lstrip().startswith("#")}

@@ -1,4 +1,4 @@
 #!/bin/sh
 # Launcher entry point for the ADS-B app. exec keeps one process so the launcher's stop reaches it.
 cd "$(dirname "$0")" || exit 1
-exec /usr/bin/python3 -u adsb_main.py "$@"
+exec /usr/bin/python3 -u wingspy_main.py "$@"

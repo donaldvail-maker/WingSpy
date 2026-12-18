@@ -4,7 +4,7 @@ import json
 import math
 import os
 
-JSON_DIR = os.environ.get("ADSB_JSON_DIR", "/run/adsb")
+JSON_DIR = os.environ.get("WINGSPY_JSON_DIR", "/run/wingspy")
 STALE_S = 60            # a plane not heard for this long is dropped
 POS_STALE_S = 60        # a position older than this is not drawn
 EMERGENCY = {"7500": "HIJACK", "7600": "RADIO FAIL", "7700": "EMERGENCY"}
@@ -115,7 +115,7 @@ def read(json_dir=None, home=None, now=None):
     data = _load(os.path.join(json_dir, "aircraft.json"))
     home = home or receiver_location(json_dir)
     if data is None:
-        return Snapshot([], home, 0, None, False, "no data from the decoder (is adsb-readsb running?)")
+        return Snapshot([], home, 0, None, False, "no data from the decoder (is wingspy-readsb running?)")
     import time
     age = (now or time.time()) - data.get("now", now or time.time())
     planes = [p for p in (parse_plane(a, home) for a in data.get("aircraft", [])) if p]

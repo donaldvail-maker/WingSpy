@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Quick check of the ADS-B decoder: is it running, how many planes, the nearest few.  adsb-status [--watch]"""
+"""Quick check of the ADS-B decoder: is it running, how many planes, the nearest few.  wingspy-status [--watch]"""
 import json, subprocess, sys, time
 
-PATH = "/run/adsb/aircraft.json"
+PATH = "/run/wingspy/aircraft.json"
 
 
 def once():
-    state = subprocess.run(["systemctl", "is-active", "adsb-readsb"], capture_output=True, text=True).stdout.strip()
+    state = subprocess.run(["systemctl", "is-active", "wingspy-readsb"], capture_output=True, text=True).stdout.strip()
     print("decoder:", state or "unknown")
     try:
         with open(PATH) as f:

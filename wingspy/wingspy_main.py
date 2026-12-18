@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """ADS-B screen for the BandWagon launcher: a radar of the planes around you and a table of everything heard, from the
-background decoder (adsb-readsb). Receive only. Light on purpose for the Pi Zero 2 W: it redraws once a second, or
+background decoder (wingspy-readsb). Receive only. Light on purpose for the Pi Zero 2 W: it redraws once a second, or
 when you press something, and sleeps in between.
 
 Dashboard layout in the style of MeshTerm's: a button strip on the left, radar with trails, a card for the selected
@@ -18,7 +18,7 @@ import time
 
 import pygame
 
-import adsb_data
+import wingspy_data
 
 VERSION = "0.3.2"
 SW, SH = 1280, 720
@@ -51,7 +51,7 @@ TRAIL_N, TRAIL_S = 16, 8                                   # trail points kept p
 
 
 def log(*a):
-    print("[adsb %s]" % time.strftime("%H:%M:%S"), *a, flush=True)
+    print("[wingspy %s]" % time.strftime("%H:%M:%S"), *a, flush=True)
 
 
 ALT_STOPS = [(0, (120, 222, 120)), (5000, (160, 214, 110)), (10000, (236, 200, 100)), (20000, (120, 200, 245)),
@@ -97,7 +97,7 @@ def compass(b):
 
 def settings_path():
     """Where the screen remembers its view (zoom, sort, labels): the launcher's per-app data folder."""
-    d = os.environ.get("SDRTERM_APP_DATA") or os.path.join(os.path.expanduser("~"), ".config", "wingspy")
+    d = os.environ.get("BANDWAGON_APP_DATA") or os.path.join(os.path.expanduser("~"), ".config", "wingspy")
     return os.path.join(d, "screen.json")
 
 
@@ -150,7 +150,7 @@ class App:
         self.base = None                # cached screen background (panels)
         cfg = load_settings()
         self.range_i = RANGES.index(cfg["range_nm"]) if cfg.get("range_nm") in RANGES else RANGES.index(50)
-        self.sort_i = adsb_data.SORTS.index(cfg["sort"]) if cfg.get("sort") in adsb_data.SORTS else 0
+        self.sort_i = wingspy_data.SORTS.index(cfg["sort"]) if cfg.get("sort") in wingspy_data.SORTS else 0
         self.sel = None                 # hex of the selected plane
         self.top = 0                    # first table row shown
         self.labels = cfg.get("labels", True) is not False
@@ -165,8 +165,8 @@ class App:
 
     # ---- data ----
     def refresh(self):
-        self.snap = adsb_data.read()
-        self.rows = adsb_data.sort_planes(self.snap.planes, adsb_data.SORTS[self.sort_i])
+        self.snap = wingspy_data.read()
+        self.rows = wingspy_data.sort_planes(self.snap.planes, wingspy_data.SORTS[self.sort_i])
         pos = [p for p in self.snap.planes if p.lat is not None]
         if self.snap.home:
             self.center = self.snap.home
@@ -202,7 +202,7 @@ class App:
                     del self.trails[h]
 
     def view_settings(self):
-        return {"range_nm": RANGES[self.range_i], "sort": adsb_data.SORTS[self.sort_i], "labels": self.labels}
+        return {"range_nm": RANGES[self.range_i], "sort": wingspy_data.SORTS[self.sort_i], "labels": self.labels}
 
     def remember(self):
         """Save the view when it changed, so zoom, sort and labels come back after a restart or reboot."""
@@ -226,8 +226,8 @@ class App:
 
     def start_pairing(self):
         try:
-            import adsb_link
-            rep = adsb_link.control_request("newcode")
+            import wingspy_link
+            rep = wingspy_link.control_request("newcode")
             if not rep.get("ok"):
                 raise OSError(rep.get("error", "no code"))
             url, err = rep["url"], ""
@@ -272,13 +272,13 @@ class App:
             st.update(msg="Latitude -90..90, longitude -180..180", color=WARN)
             return
         try:
-            import adsb_link
-            rep = adsb_link.control_request("set_location", lat=lat, lon=lon)
+            import wingspy_link
+            rep = wingspy_link.control_request("set_location", lat=lat, lon=lon)
             if not rep.get("ok"):
                 raise OSError(rep.get("error", "not accepted"))
         except Exception as e:                                       # phone link service not running...
             log("set location:", e)
-            st.update(msg="Could not save (is adsb-link running?): %s" % e, color=BAD)
+            st.update(msg="Could not save (is wingspy-link running?): %s" % e, color=BAD)
             return
         log("location set to %.4f, %.4f" % (lat, lon))
         st.update(msg="Saved %.4f, %.4f. The decoder restarts (a few seconds)." % (lat, lon), color=(120, 220, 140),
@@ -329,8 +329,8 @@ class App:
         elif k in (pygame.K_MINUS, pygame.K_KP_MINUS):
             self.range_i = min(self.range_i + 1, len(RANGES) - 1)
         elif k == pygame.K_F4:
-            self.sort_i = (self.sort_i + 1) % len(adsb_data.SORTS)
-            self.rows = adsb_data.sort_planes(self.rows, adsb_data.SORTS[self.sort_i])
+            self.sort_i = (self.sort_i + 1) % len(wingspy_data.SORTS)
+            self.rows = wingspy_data.sort_planes(self.rows, wingspy_data.SORTS[self.sort_i])
             self.top = 0
         elif k == pygame.K_F5:
             self.labels = not self.labels
@@ -415,7 +415,7 @@ class App:
         mp = pygame.mouse.get_pos() if pygame.mouse.get_focused() else (-1, -1)
         for k, lab, code in FKEYS:
             if k == "F4":
-                lab = adsb_data.SORTS[self.sort_i].capitalize()
+                lab = wingspy_data.SORTS[self.sort_i].capitalize()
             elif k == "F5":
                 lab = "Labels " + ("on" if self.labels else "off")
             r = pygame.Rect(8, y, RAIL - 16, step - 10)
@@ -696,7 +696,7 @@ class App:
     def draw_table(self):
         r = TAB_P
         n = len(self.rows)
-        self.text(self.f["tiny"], "sorted by %s  (F4)" % adsb_data.SORTS[self.sort_i], FAINT, r.right - 16, r.y + 14, right=True)
+        self.text(self.f["tiny"], "sorted by %s  (F4)" % wingspy_data.SORTS[self.sort_i], FAINT, r.right - 16, r.y + 14, right=True)
         for name, dx in COLS:
             self.text(self.f["tinyb"], name, FAINT, TX + dx + (14 if name == "CALLSIGN" else 0), r.y + 44)
         pygame.draw.line(self.scr, EDGE, (r.x + 12, r.y + 62), (r.right - 12, r.y + 62))
@@ -821,9 +821,9 @@ def main():
     log("start version", VERSION, "display", scr.get_size(), pygame.display.get_driver())
     app = App(scr)
     t0 = time.time()
-    autoquit = float(os.environ.get("ADSB_AUTOQUIT", "0") or 0)
-    shot = os.environ.get("ADSB_SHOT", "")
-    sel = os.environ.get("ADSB_SELECT", "")
+    autoquit = float(os.environ.get("WINGSPY_AUTOQUIT", "0") or 0)
+    shot = os.environ.get("WINGSPY_SHOT", "")
+    sel = os.environ.get("WINGSPY_SELECT", "")
     next_refresh = 0.0
     code = None
     while code is None and not stop["flag"]:
@@ -850,7 +850,7 @@ def main():
                 dirty = True
         if dirty and code is None:
             app.draw()
-        if shot and time.time() - t0 > float(os.environ.get("ADSB_SHOT_AT", "1.5")):
+        if shot and time.time() - t0 > float(os.environ.get("WINGSPY_SHOT_AT", "1.5")):
             pygame.image.save(scr, shot)
             log("screenshot saved")
             shot = ""

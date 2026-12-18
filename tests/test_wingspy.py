@@ -6,11 +6,11 @@ import tempfile
 import time
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "adsb"))
-import adsb_data  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "wingspy"))
+import wingspy_data  # noqa: E402
 
 HOME = (37.70, -122.20)
-os.environ["SDRTERM_APP_DATA"] = tempfile.mkdtemp()      # screen settings from tests never touch a real folder
+os.environ["BANDWAGON_APP_DATA"] = tempfile.mkdtemp()      # screen settings from tests never touch a real folder
 
 
 def write(d, aircraft, now=None, home=HOME, messages=1000):
@@ -30,18 +30,18 @@ class AdsbDataTests(unittest.TestCase):
 
     def test_distance_and_bearing(self):
         # one degree of latitude is 60 nautical miles, due north
-        self.assertAlmostEqual(adsb_data.distance_nm(37, -122, 38, -122), 60.0, delta=0.2)
-        self.assertAlmostEqual(adsb_data.bearing_deg(37, -122, 38, -122), 0.0, delta=0.1)
-        self.assertAlmostEqual(adsb_data.bearing_deg(37, -122, 37, -121), 90.0, delta=1.0)
+        self.assertAlmostEqual(wingspy_data.distance_nm(37, -122, 38, -122), 60.0, delta=0.2)
+        self.assertAlmostEqual(wingspy_data.bearing_deg(37, -122, 38, -122), 0.0, delta=0.1)
+        self.assertAlmostEqual(wingspy_data.bearing_deg(37, -122, 37, -121), 90.0, delta=1.0)
 
     def test_no_data_says_why(self):
-        s = adsb_data.read(self.d)
+        s = wingspy_data.read(self.d)
         self.assertFalse(s.ok)
-        self.assertIn("adsb-readsb", s.error)
+        self.assertIn("wingspy-readsb", s.error)
 
     def test_stale_file_is_flagged(self):
         write(self.d, [], now=time.time() - 120)
-        s = adsb_data.read(self.d)
+        s = wingspy_data.read(self.d)
         self.assertFalse(s.ok)
         self.assertIn("old", s.error)
 
@@ -54,7 +54,7 @@ class AdsbDataTests(unittest.TestCase):
             {"hex": "~a5", "flight": "TISB", "alt_baro": 7000, "lat": HOME[0], "lon": HOME[1] + 0.2, "seen": 1,
              "squawk": "7700"},
         ])
-        s = adsb_data.read(self.d)
+        s = wingspy_data.read(self.d)
         self.assertTrue(s.ok)
         self.assertEqual(s.home, HOME)
         self.assertEqual(sorted(p.hex for p in s.planes), ["a1", "a2", "a3", "a5"])
@@ -65,19 +65,19 @@ class AdsbDataTests(unittest.TestCase):
         self.assertIsNone(by["a3"].alt)
         self.assertEqual(by["a3"].label(), "A3")                  # no callsign: the hex address
         self.assertEqual(by["a5"].emergency(), "EMERGENCY")
-        self.assertEqual([p.hex for p in adsb_data.sort_planes(s.planes, "distance")], ["a2", "a5", "a1", "a3"])
-        self.assertEqual([p.hex for p in adsb_data.sort_planes(s.planes, "altitude")][:3], ["a1", "a5", "a2"])
-        self.assertEqual(adsb_data.sort_planes(s.planes, "recent")[0].hex, "a3")
+        self.assertEqual([p.hex for p in wingspy_data.sort_planes(s.planes, "distance")], ["a2", "a5", "a1", "a3"])
+        self.assertEqual([p.hex for p in wingspy_data.sort_planes(s.planes, "altitude")][:3], ["a1", "a5", "a2"])
+        self.assertEqual(wingspy_data.sort_planes(s.planes, "recent")[0].hex, "a3")
 
     def test_no_location_gives_no_distance(self):
         write(self.d, [{"hex": "b1", "lat": 37.0, "lon": -122.0, "seen": 1}], home=None)
-        s = adsb_data.read(self.d)
+        s = wingspy_data.read(self.d)
         self.assertIsNone(s.home)
         self.assertIsNone(s.planes[0].dist)
 
     def test_old_position_not_drawn(self):
         write(self.d, [{"hex": "c1", "lat": 37.0, "lon": -122.0, "seen": 1, "seen_pos": 200}])
-        self.assertIsNone(adsb_data.read(self.d).planes[0].lat)
+        self.assertIsNone(wingspy_data.read(self.d).planes[0].lat)
 
 
 class AdsbScreenTests(unittest.TestCase):
@@ -93,11 +93,11 @@ class AdsbScreenTests(unittest.TestCase):
             write(d, [{"hex": "a%d" % i, "flight": "T%d" % i, "alt_baro": 1000 * i, "gs": 200, "track": 10 * i,
                        "lat": HOME[0] + 0.05 * i, "lon": HOME[1], "seen": 1} for i in range(30)])
             os.environ["SDL_VIDEODRIVER"] = "dummy"
-            adsb_data.JSON_DIR = d
-            import adsb_main
+            wingspy_data.JSON_DIR = d
+            import wingspy_main
             pygame.display.init()
             pygame.font.init()
-            app = adsb_main.App(pygame.display.set_mode((adsb_main.SW, adsb_main.SH)))
+            app = wingspy_main.App(pygame.display.set_mode((wingspy_main.SW, wingspy_main.SH)))
             app.refresh()
             app.draw()
             self.assertEqual(len(app.rows), 30)
@@ -106,11 +106,11 @@ class AdsbScreenTests(unittest.TestCase):
             self.assertEqual(app.sel, app.rows[24].hex)
             self.assertGreater(app.top, 0)                          # scrolled to keep the selection in view
             app.key(pygame.K_MINUS)
-            self.assertEqual(adsb_main.RANGES[app.range_i], 100)
+            self.assertEqual(wingspy_main.RANGES[app.range_i], 100)
             app.key(pygame.K_s)                                     # old letter keys do nothing now
             self.assertEqual(app.sort_i, 0)
             app.key(pygame.K_F4)
-            self.assertEqual(adsb_data.SORTS[app.sort_i], "altitude")
+            self.assertEqual(wingspy_data.SORTS[app.sort_i], "altitude")
             app.key(pygame.K_F5)
             self.assertFalse(app.labels)
             app.key(pygame.K_F3)                                    # location box: typing, F-key closes it
@@ -123,7 +123,7 @@ class AdsbScreenTests(unittest.TestCase):
             app.draw()                                              # bar entries are clickable
             r, k = next((r, k) for r, k in app.fbar if k == pygame.K_F4)
             app.click(r.centerx, r.centery, 1)
-            self.assertEqual(adsb_data.SORTS[app.sort_i], adsb_data.SORTS[2 % len(adsb_data.SORTS)])
+            self.assertEqual(wingspy_data.SORTS[app.sort_i], wingspy_data.SORTS[2 % len(wingspy_data.SORTS)])
             x, y, h = app.dots[0] if app.dots else (0, 0, None)
             app.draw()
             x, y, h = app.dots[0]
@@ -132,7 +132,7 @@ class AdsbScreenTests(unittest.TestCase):
             app.draw()
             self.assertEqual(app.key(pygame.K_ESCAPE), 0)
         finally:
-            adsb_data.JSON_DIR = "/run/adsb"
+            wingspy_data.JSON_DIR = "/run/wingspy"
             pygame.quit()
             shutil.rmtree(d, ignore_errors=True)
 
@@ -143,35 +143,35 @@ class AdsbScreenTests(unittest.TestCase):
         except ImportError:
             self.skipTest("pygame not installed")
         d, data = tempfile.mkdtemp(), tempfile.mkdtemp()
-        old = os.environ.get("SDRTERM_APP_DATA")
+        old = os.environ.get("BANDWAGON_APP_DATA")
         try:
             write(d, [])
             os.environ["SDL_VIDEODRIVER"] = "dummy"
-            os.environ["SDRTERM_APP_DATA"] = data
-            adsb_data.JSON_DIR = d
-            import adsb_main
+            os.environ["BANDWAGON_APP_DATA"] = data
+            wingspy_data.JSON_DIR = d
+            import wingspy_main
             pygame.display.init()
             pygame.font.init()
-            scr = pygame.display.set_mode((adsb_main.SW, adsb_main.SH))
-            app = adsb_main.App(scr)
-            self.assertEqual(adsb_main.RANGES[app.range_i], 50)               # defaults with no saved file
+            scr = pygame.display.set_mode((wingspy_main.SW, wingspy_main.SH))
+            app = wingspy_main.App(scr)
+            self.assertEqual(wingspy_main.RANGES[app.range_i], 50)               # defaults with no saved file
             app.key(pygame.K_MINUS)
             app.key(pygame.K_F4)
             app.key(pygame.K_F5)
             app.remember()
-            again = adsb_main.App(scr)                                        # as after a reboot
-            self.assertEqual(adsb_main.RANGES[again.range_i], 100)
-            self.assertEqual(adsb_data.SORTS[again.sort_i], "altitude")
+            again = wingspy_main.App(scr)                                        # as after a reboot
+            self.assertEqual(wingspy_main.RANGES[again.range_i], 100)
+            self.assertEqual(wingspy_data.SORTS[again.sort_i], "altitude")
             self.assertFalse(again.labels)
             with open(os.path.join(data, "screen.json"), "w") as f:          # a broken file falls back to defaults
                 f.write("{not json")
-            self.assertEqual(adsb_main.RANGES[adsb_main.App(scr).range_i], 50)
+            self.assertEqual(wingspy_main.RANGES[wingspy_main.App(scr).range_i], 50)
         finally:
-            adsb_data.JSON_DIR = "/run/adsb"
+            wingspy_data.JSON_DIR = "/run/wingspy"
             if old is None:
-                os.environ.pop("SDRTERM_APP_DATA", None)
+                os.environ.pop("BANDWAGON_APP_DATA", None)
             else:
-                os.environ["SDRTERM_APP_DATA"] = old
+                os.environ["BANDWAGON_APP_DATA"] = old
             pygame.quit()
             shutil.rmtree(d, ignore_errors=True)
             shutil.rmtree(data, ignore_errors=True)

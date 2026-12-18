@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Pair the WingSpy iPhone app from an SSH session:  sudo adsb-pair        (QR code in the terminal + the link)
-                                                  sudo adsb-pair --list  (paired phones)
-                                                  sudo adsb-pair --forget (unpair every phone)"""
+"""Pair the WingSpy iPhone app from an SSH session:  sudo wingspy-pair        (QR code in the terminal + the link)
+                                                  sudo wingspy-pair --list  (paired phones)
+                                                  sudo wingspy-pair --forget (unpair every phone)"""
 import sys
 import time
 
-sys.path.insert(0, "/opt/apps/adsb")
-import adsb_link  # noqa: E402
+sys.path.insert(0, "/opt/apps/wingspy")
+import wingspy_link  # noqa: E402
 
 op = {"--list": "list", "--forget": "forget"}.get(sys.argv[1] if len(sys.argv) > 1 else "", "newcode")
 try:
-    rep = adsb_link.control_request(op)
+    rep = wingspy_link.control_request(op)
 except OSError as e:
-    sys.exit("phone link not reachable (%s): is adsb-link running? try sudo" % e)
+    sys.exit("phone link not reachable (%s): is wingspy-link running? try sudo" % e)
 if op == "newcode":
     try:
         import qrcode
