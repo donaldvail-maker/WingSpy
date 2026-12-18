@@ -9,6 +9,7 @@ Dashboard layout in the style of MeshTerm's: a button strip on the left, radar w
 Keys: Up/Down select a plane, PgUp/PgDn page, + and - radar range, F2 pair a phone (shows a QR code for the WingSpy
 iPhone app), F3 set the receiver location, F4 change the sort, F5 show labels, Esc quit to the launcher. Mouse: click
 a plane on the radar or a row in the table, wheel changes the range, the buttons on the left strip are clickable."""
+import json
 import math
 import os
 import signal
@@ -19,7 +20,7 @@ import pygame
 
 import adsb_data
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 SW, SH = 1280, 720
 # Dashboard palette, same family as MeshTerm's dashboard (minimal skin)
 BG, PANEL, EDGE, GRID = (27, 31, 44), (37, 42, 58), (56, 62, 82), (58, 70, 96)
@@ -94,6 +95,36 @@ def compass(b):
     return "" if b is None else COMPASS[int((b + 22.5) // 45) % 8]
 
 
+def settings_path():
+    """Where the screen remembers its view (zoom, sort, labels): the launcher's per-app data folder."""
+    d = os.environ.get("SDRTERM_APP_DATA") or os.path.join(os.path.expanduser("~"), ".config", "wingspy")
+    return os.path.join(d, "screen.json")
+
+
+def load_settings():
+    try:
+        with open(settings_path()) as f:
+            v = json.load(f)
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(v):
+    """Written atomically so a power cut never leaves half a file."""
+    path = settings_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(v, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError as e:
+        log("could not save settings:", e)
+
+
 def load_font(bold, size):
     path = os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf")
     try:
@@ -117,11 +148,13 @@ class App:
         self.max_range = 0.0            # farthest plane seen since the app started (nm)
         self.radar_bg = {}              # cached radar background per range
         self.base = None                # cached screen background (panels)
-        self.range_i = RANGES.index(50)
-        self.sort_i = 0
+        cfg = load_settings()
+        self.range_i = RANGES.index(cfg["range_nm"]) if cfg.get("range_nm") in RANGES else RANGES.index(50)
+        self.sort_i = adsb_data.SORTS.index(cfg["sort"]) if cfg.get("sort") in adsb_data.SORTS else 0
         self.sel = None                 # hex of the selected plane
         self.top = 0                    # first table row shown
-        self.labels = True
+        self.labels = cfg.get("labels", True) is not False
+        self.saved = self.view_settings()
         self.snap = None
         self.rows = []                  # planes in table order
         self.dots = []                  # (x, y, hex) of planes drawn on the radar, for clicks
@@ -167,6 +200,16 @@ class App:
             for h in list(self.trails):
                 if h not in live:
                     del self.trails[h]
+
+    def view_settings(self):
+        return {"range_nm": RANGES[self.range_i], "sort": adsb_data.SORTS[self.sort_i], "labels": self.labels}
+
+    def remember(self):
+        """Save the view when it changed, so zoom, sort and labels come back after a restart or reboot."""
+        v = self.view_settings()
+        if v != self.saved:
+            save_settings(v)
+            self.saved = v
 
     # ---- input ----
     def select_step(self, d):
@@ -799,9 +842,11 @@ def main():
                 code = 0
             elif e.type == pygame.KEYDOWN:
                 code = app.key(e.key, e.unicode)
+                app.remember()
                 dirty = True
             elif e.type == pygame.MOUSEBUTTONDOWN:
                 code = app.click(e.pos[0], e.pos[1], e.button)
+                app.remember()
                 dirty = True
         if dirty and code is None:
             app.draw()

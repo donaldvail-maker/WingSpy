@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import adsb_data  # noqa: E402
 
 HOME = (37.70, -122.20)
+os.environ["SDRTERM_APP_DATA"] = tempfile.mkdtemp()      # screen settings from tests never touch a real folder
 
 
 def write(d, aircraft, now=None, home=HOME, messages=1000):
@@ -134,6 +135,46 @@ class AdsbScreenTests(unittest.TestCase):
             adsb_data.JSON_DIR = "/run/adsb"
             pygame.quit()
             shutil.rmtree(d, ignore_errors=True)
+
+
+    def test_view_settings_survive_restart(self):
+        try:
+            import pygame
+        except ImportError:
+            self.skipTest("pygame not installed")
+        d, data = tempfile.mkdtemp(), tempfile.mkdtemp()
+        old = os.environ.get("SDRTERM_APP_DATA")
+        try:
+            write(d, [])
+            os.environ["SDL_VIDEODRIVER"] = "dummy"
+            os.environ["SDRTERM_APP_DATA"] = data
+            adsb_data.JSON_DIR = d
+            import adsb_main
+            pygame.display.init()
+            pygame.font.init()
+            scr = pygame.display.set_mode((adsb_main.SW, adsb_main.SH))
+            app = adsb_main.App(scr)
+            self.assertEqual(adsb_main.RANGES[app.range_i], 50)               # defaults with no saved file
+            app.key(pygame.K_MINUS)
+            app.key(pygame.K_F4)
+            app.key(pygame.K_F5)
+            app.remember()
+            again = adsb_main.App(scr)                                        # as after a reboot
+            self.assertEqual(adsb_main.RANGES[again.range_i], 100)
+            self.assertEqual(adsb_data.SORTS[again.sort_i], "altitude")
+            self.assertFalse(again.labels)
+            with open(os.path.join(data, "screen.json"), "w") as f:          # a broken file falls back to defaults
+                f.write("{not json")
+            self.assertEqual(adsb_main.RANGES[adsb_main.App(scr).range_i], 50)
+        finally:
+            adsb_data.JSON_DIR = "/run/adsb"
+            if old is None:
+                os.environ.pop("SDRTERM_APP_DATA", None)
+            else:
+                os.environ["SDRTERM_APP_DATA"] = old
+            pygame.quit()
+            shutil.rmtree(d, ignore_errors=True)
+            shutil.rmtree(data, ignore_errors=True)
 
 
 if __name__ == "__main__":
