@@ -26,3 +26,14 @@ Redraws once a second. Try it without a Pi: `WINGSPY_JSON_DIR=<dir with aircraft
 WINGSPY_SHOT=shot.png WINGSPY_AUTOQUIT=3 python3 wingspy/wingspy_main.py`.
 
 Next: the phone link and the iOS app.
+
+## Updates
+
+The Pi updates itself once a night (about 3:30 to 4:15 AM) from this repo's GitHub releases: `wingspy-update` downloads
+the newest `wingspy-X.Y.Z.tar.gz`, checks its SHA-256, installs it with its own `install.sh` (dongle, location and
+paired phones are kept), checks that the decoder and phone link run and planes data flows, and otherwise goes back
+to the version before. `sudo wingspy-update --check` shows installed and available, `sudo wingspy-update` updates
+now, `sudo wingspy-update --rollback` goes back one version. `enabled = no` in `/etc/wingspy/update.conf` turns it off.
+
+Releasing: bump `VERSION` in `wingspy/wingspy_main.py` and push to main. The `release` GitHub Action publishes it
+at about 5 PM Pacific (tests must pass); to publish now, run the action by hand (Actions > release > Run workflow).

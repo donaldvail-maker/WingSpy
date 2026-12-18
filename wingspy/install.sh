@@ -9,6 +9,8 @@
 #   wingspy/install.sh --list                   show the RTL-SDR dongles that are plugged in
 #   sudo wingspy/install.sh --uninstall
 #
+# Also installs the nightly auto-update from GitHub releases (wingspy-update; settings in /etc/wingspy/update.conf).
+#
 # The chosen dongle's serial is written to /etc/bandwagon/reserved-dongles; the SDR Receiver app skips reserved dongles,
 # so the two apps never fight over the ADS-B stick. Two dongles with the SAME serial can't be told apart: give the
 # ADS-B one its own serial first (unplug the other, then: rtl_eeprom -s 00001090, and replug).
@@ -72,9 +74,10 @@ if [ "$ACTION" = install ] && { [ -f /etc/default/adsb-readsb ] || [ -d /var/lib
 fi
 
 if [ "$ACTION" = uninstall ]; then
-    systemctl disable --now wingspy-readsb wingspy-link wingspy-location.path 2>/dev/null || true
+    systemctl disable --now wingspy-readsb wingspy-link wingspy-location.path wingspy-update.timer 2>/dev/null || true
     rm -f "$UNIT" /etc/systemd/system/wingspy-link.service /usr/local/bin/wingspy-pair /usr/local/sbin/wingspy-apply-location \
-        /etc/systemd/system/wingspy-location.service /etc/systemd/system/wingspy-location.path
+        /etc/systemd/system/wingspy-location.service /etc/systemd/system/wingspy-location.path \
+        /etc/systemd/system/wingspy-update.service /etc/systemd/system/wingspy-update.timer /usr/local/sbin/wingspy-update
     rm -rf /opt/apps/wingspy
     systemctl daemon-reload
     if [ -f "$CONF" ]; then
@@ -252,8 +255,40 @@ PathChanged=/var/lib/wingspy-link/location.json
 [Install]
 WantedBy=multi-user.target
 LOCEOF
+# auto-update: once a night, the newest GitHub release (wingspy-update --check to see, --rollback to go back)
+install -m 755 "$SRC/wingspy-update" /usr/local/sbin/wingspy-update
+install -d -m 755 /etc/wingspy
+[ -f /etc/wingspy/update.conf ] || cat > /etc/wingspy/update.conf <<UPDEOF
+# WingSpy auto-update (sudo wingspy-update --check). enabled = no turns it off.
+repo = donaldvail-maker/WingSpy
+enabled = yes
+UPDEOF
+cat > /etc/systemd/system/wingspy-update.service <<UPDEOF
+[Unit]
+Description=Install the newest WingSpy release from GitHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wingspy-update
+Nice=10
+UPDEOF
+cat > /etc/systemd/system/wingspy-update.timer <<UPDEOF
+[Unit]
+Description=Check for a WingSpy update once a night
+
+[Timer]
+OnCalendar=*-*-* 03:30
+RandomizedDelaySec=45min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UPDEOF
 systemctl daemon-reload
 systemctl enable --now wingspy-location.path
+systemctl enable --now wingspy-update.timer
 systemctl enable wingspy-link
 systemctl restart wingspy-link
 sleep 3
