@@ -1,11 +1,11 @@
 {
-  "id": "adsb",
+  "id": "wingspy",
   "name": "WingSpy",
   "description": "Planes overhead on 1090 MHz: radar and table",
-  "exec": "/opt/apps/adsb/adsb-start",
+  "exec": "/opt/apps/wingspy/wingspy-start",
   "needs": ["display"],
-  "user": "sdrterm",
+  "user": "bandwagon",
   "groups": ["video", "input", "render"],
-  "cwd": "/opt/apps/adsb",
+  "cwd": "/opt/apps/wingspy",
   "env": {"SDL_VIDEODRIVER": "kmsdrm"}
 }

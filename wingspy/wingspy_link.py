@@ -4,9 +4,9 @@ iPhone app). Receive only: a phone can look, never change anything on the Pi. St
 
   ws://<pi>:8766/ws          home network, or the Pi's Tailscale address (the phone runs the Tailscale app)
 
-Pairing works like MeshHop's phone app: the Pi shows a QR code (ADS-B screen: F2, or `sudo adsb-pair` over SSH)
+Pairing works like MeshHop's phone app: the Pi shows a QR code (ADS-B screen: F2, or `sudo wingspy-pair` over SSH)
 holding adsbterm://pair?code=..&lan=IP:PORT[&ts=TAILSCALE:PORT]&name=PI. The phone sends the one-time code and gets a
-long-lived token (the Pi keeps only its SHA-256). Protocol in adsb/PHONE-API.md.
+long-lived token (the Pi keeps only its SHA-256). Protocol in wingspy/PHONE-API.md.
 
 Local control (pair codes, forget all phones, receiver location from the screen) goes through a Unix socket, never the network port, so nothing that
 reaches port 8766 (for example a Tailscale proxy, which arrives as 127.0.0.1) can make a code."""
@@ -23,13 +23,13 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import adsb_data  # noqa: E402
+import wingspy_data  # noqa: E402
 
 VERSION = "0.2.1"
 PROTO = 1
-PORT = int(os.environ.get("ADSB_LINK_PORT", "8766"))
-DATA = os.environ.get("ADSB_LINK_DATA", "/var/lib/adsb-link")
-CTL = os.environ.get("ADSB_LINK_CTL", "/run/adsb-link/ctl.sock")
+PORT = int(os.environ.get("WINGSPY_LINK_PORT", "8766"))
+DATA = os.environ.get("WINGSPY_LINK_DATA", "/var/lib/wingspy-link")
+CTL = os.environ.get("WINGSPY_LINK_CTL", "/run/wingspy-link/ctl.sock")
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"       # no 0/O/1/I
 CODE_TTL = 600
@@ -39,7 +39,7 @@ RATES = (1, 2, 5, 10)                                  # allowed push intervals,
 
 
 def log(*a):
-    print("[adsb-link %s]" % time.strftime("%H:%M:%S"), *a, flush=True)
+    print("[wingspy-link %s]" % time.strftime("%H:%M:%S"), *a, flush=True)
 
 
 # ---------- addresses for the QR code ----------
@@ -255,7 +255,7 @@ class Link:
         self.conns = set()
 
     def read(self):
-        return adsb_data.read(self.json_dir)
+        return wingspy_data.read(self.json_dir)
 
     def hello(self, rec):
         snap = self.read()
@@ -363,8 +363,8 @@ class Link:
         return rep
 
     def set_location(self, req, st):
-        """Ask for a new receiver location. adsb-link (user adsb) only writes location.json; a root path unit
-        (adsb-location.path) applies it to the decoder's settings and restarts the decoder."""
+        """Ask for a new receiver location. wingspy-link (user wingspy) only writes location.json; a root path unit
+        (wingspy-location.path) applies it to the decoder's settings and restarts the decoder."""
         try:
             lat, lon = float(req.get("lat")), float(req.get("lon"))
         except (TypeError, ValueError):
@@ -431,7 +431,7 @@ class Link:
 
 
 def control_request(op, path=CTL, timeout=5, **extra):
-    """Ask the running service over its Unix socket. Used by the ADS-B screen and adsb-pair."""
+    """Ask the running service over its Unix socket. Used by the ADS-B screen and wingspy-pair."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
@@ -454,8 +454,8 @@ async def serve(link, port=PORT, ctl=CTL):
     if os.path.exists(ctl):
         os.unlink(ctl)
     csrv = await asyncio.start_unix_server(link.control, path=ctl)
-    os.chmod(ctl, 0o660)                           # the screen app's group (sdrterm) may ask for pairing codes
-    grp_name = os.environ.get("ADSB_LINK_CTL_GROUP", "")
+    os.chmod(ctl, 0o660)                           # the screen app's group (bandwagon) may ask for pairing codes
+    grp_name = os.environ.get("WINGSPY_LINK_CTL_GROUP", "")
     if grp_name:
         try:
             import grp

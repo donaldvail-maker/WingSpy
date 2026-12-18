@@ -8,12 +8,12 @@ import tempfile
 import time
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "adsb"))
-import adsb_link  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "wingspy"))
+import wingspy_link  # noqa: E402
 
 
 class Client:
-    """Minimal masked-frame WebSocket client, enough to talk to adsb_link."""
+    """Minimal masked-frame WebSocket client, enough to talk to wingspy_link."""
 
     async def open(self, port, path="/ws"):
         self.r, self.w = await asyncio.open_connection("127.0.0.1", port)
@@ -67,7 +67,7 @@ class LinkTests(unittest.TestCase):
 
     def run_with_server(self, body):
         async def main():
-            link = adsb_link.Link(data_dir=self.d, json_dir=self.jdir)
+            link = wingspy_link.Link(data_dir=self.d, json_dir=self.jdir)
             srv = await asyncio.start_server(link.handle, "127.0.0.1", 0)
             csrv = await asyncio.start_unix_server(link.control, path=self.ctl)
             port = srv.sockets[0].getsockname()[1]
@@ -79,7 +79,7 @@ class LinkTests(unittest.TestCase):
         return asyncio.run(main())
 
     async def ctl_req(self, op):
-        return await asyncio.get_running_loop().run_in_executor(None, adsb_link.control_request, op, self.ctl)
+        return await asyncio.get_running_loop().run_in_executor(None, wingspy_link.control_request, op, self.ctl)
 
     def test_not_ws_is_404(self):
         async def body(link, port):
@@ -181,25 +181,25 @@ class LinkTests(unittest.TestCase):
             d = json.load(f)
         self.assertEqual((d["lat"], d["lon"], d["by"]), (36.1235, -119.9877, "Don's iPhone"))
         # the root helper puts it into the decoder settings (test paths: no restart)
-        conf = os.path.join(self.d, "adsb-readsb")
+        conf = os.path.join(self.d, "wingspy-readsb")
         with open(conf, "w") as f:
-            f.write('ADSB_SERIAL="1090"\nADSB_LOCATION=""\nADSB_EXTRA="--quiet"\n')
+            f.write('WINGSPY_SERIAL="1090"\nWINGSPY_LOCATION=""\nWINGSPY_EXTRA="--quiet"\n')
         import subprocess
-        helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "adsb", "adsb-apply-location")
+        helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "wingspy", "wingspy-apply-location")
         r = subprocess.run([sys.executable, helper, loc, conf], capture_output=True, text=True)
         self.assertIn("location set", r.stdout)
         with open(conf) as f:
             text = f.read()
-        self.assertIn('ADSB_LOCATION="--lat 36.1235 --lon -119.9877"', text)
-        self.assertIn('ADSB_SERIAL="1090"', text)
+        self.assertIn('WINGSPY_LOCATION="--lat 36.1235 --lon -119.9877"', text)
+        self.assertIn('WINGSPY_SERIAL="1090"', text)
         r = subprocess.run([sys.executable, helper, loc, conf], capture_output=True, text=True)
         self.assertIn("unchanged", r.stdout)
 
     def test_set_location_from_screen_over_control_socket(self):
         async def body(link, port):
             run = asyncio.get_running_loop().run_in_executor
-            bad = await run(None, lambda: adsb_link.control_request("set_location", self.ctl, lat=99, lon=1))
-            ok = await run(None, lambda: adsb_link.control_request("set_location", self.ctl, lat=36.75, lon=-119.77))
+            bad = await run(None, lambda: wingspy_link.control_request("set_location", self.ctl, lat=99, lon=1))
+            ok = await run(None, lambda: wingspy_link.control_request("set_location", self.ctl, lat=36.75, lon=-119.77))
             return bad, ok
         bad, ok = self.run_with_server(body)
         self.assertFalse(bad["ok"])

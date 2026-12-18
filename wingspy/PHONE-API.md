@@ -1,6 +1,6 @@
 # ADS-B phone link for the WingSpy iPhone app (protocol 1)
 
-`adsb-link` (adsb/adsb_link.py) sends the planes the Pi hears to paired phones. It is receive-only: nothing a phone
+`wingspy-link` (wingspy/wingspy_link.py) sends the planes the Pi hears to paired phones. It is receive-only: nothing a phone
 sends can change the Pi, except its receiver location (below). Modelled on MeshHop's phone API (same pairing and framing), on its own port.
 
 ## Reaching it
@@ -11,12 +11,12 @@ sends can change the Pi, except its receiver location (below). Modelled on MeshH
   address also counts as plain ws, so add an ATS exception for it (or allow arbitrary loads for that host).
 
 ## Pairing (once per phone)
-1. On the Pi: ADS-B screen, key **F2** (or `sudo adsb-pair` over SSH). QR code:
+1. On the Pi: ADS-B screen, key **F2** (or `sudo wingspy-pair` over SSH). QR code:
    `adsbterm://pair?code=<10 chars>&lan=<ip>:8766[&ts=<tailscale ip>:8766]&name=<pi hostname>`
    (`code` single use, 10 minutes, letters A-Z without I/O and digits 2-9).
 2. Phone opens `ws://<lan>/ws` (or `ts`) and sends `{"op":"pair","code":"...","name":"Don's iPhone","id":1}`.
 3. Pi answers `{"op":"paired","token":"<43 chars>","re":1}` and closes. Keep the token in the Keychain; the Pi
-   stores only its SHA-256 (`/var/lib/adsb-link/tokens.json`). `sudo adsb-pair --forget` unpairs every phone.
+   stores only its SHA-256 (`/var/lib/wingspy-link/tokens.json`). `sudo wingspy-pair --forget` unpairs every phone.
 4. Five bad codes or tokens within a minute lock logins for the rest of that minute.
 
 ## Every connection
@@ -31,7 +31,7 @@ Bad token: `{"op":"error","error":"not paired"}` and the socket closes (show pai
 - `{"op":"pause","on":true}` -> stop pushes (e.g. app in background); `false` resumes
 - `{"op":"set_location","lat":36.12,"lon":-119.98}` -> `{"ok":true,"lat":..,"lon":..,"pending":true}` or an
   `error` ("lat and lon must be numbers", "location out of range"). Rounded to 4 decimals. The Pi writes it to
-  `/var/lib/adsb-link/location.json`; a root unit (`adsb-location.path`) puts it in `/etc/default/adsb-readsb` and
+  `/var/lib/wingspy-link/location.json`; a root unit (`wingspy-location.path`) puts it in `/etc/default/wingspy-readsb` and
   restarts the decoder, so `home` in the next snapshots changes within ~10 s. `hello` has `"can_set_location":true`.
 - `{"op":"ping"}` -> `{"now":...}`; `{"op":"bye"}` -> `{"ok":true}`, then the Pi closes
 - anything else -> `{"error":"unknown op"}`. Ignore unknown ops/fields: the protocol only grows.
