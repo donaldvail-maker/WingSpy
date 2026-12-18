@@ -19,7 +19,7 @@ import pygame
 
 import adsb_data
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 SW, SH = 1280, 720
 # Dashboard palette, same family as MeshTerm's dashboard (minimal skin)
 BG, PANEL, EDGE, GRID = (27, 31, 44), (37, 42, 58), (56, 62, 82), (58, 70, 96)
@@ -641,7 +641,8 @@ class App:
             pygame.draw.lines(self.scr, GREEN, False, pts, 2)
         self.text(self.f["tiny"], "30 min", FAINT, g.x + 4, g.bottom + 2)
         self.text(self.f["tiny"], "now", FAINT, g.right - 4, g.bottom + 2, right=True)
-        rate = "-" if self.msg_rate is None else "{:,}".format(int(self.msg_rate))
+        r8 = self.msg_rate
+        rate = "-" if r8 is None else ("%.1f" % r8 if r8 < 10 else "{:,}".format(int(r8)))
         stats = [("MSG/S", rate), ("MAX RANGE", "%.0f nm" % self.max_range if self.max_range else "-"),
                  ("LOCATION", "%.3f, %.3f" % s.home if s.home else "not set")]
         for i, (k, v) in enumerate(stats):
