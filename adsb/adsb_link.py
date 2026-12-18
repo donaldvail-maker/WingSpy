@@ -8,7 +8,7 @@ Pairing works like MeshHop's phone app: the Pi shows a QR code (ADS-B screen: P,
 holding adsbterm://pair?code=..&lan=IP:PORT[&ts=TAILSCALE:PORT]&name=PI. The phone sends the one-time code and gets a
 long-lived token (the Pi keeps only its SHA-256). Protocol in adsb/PHONE-API.md.
 
-Local control (pair codes, forget all phones) goes through a Unix socket, never the network port, so nothing that
+Local control (pair codes, forget all phones, receiver location from the screen) goes through a Unix socket, never the network port, so nothing that
 reaches port 8766 (for example a Tailscale proxy, which arrives as 127.0.0.1) can make a code."""
 import asyncio
 import base64
@@ -25,7 +25,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import adsb_data  # noqa: E402
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 PROTO = 1
 PORT = int(os.environ.get("ADSB_LINK_PORT", "8766"))
 DATA = os.environ.get("ADSB_LINK_DATA", "/var/lib/adsb-link")
@@ -413,12 +413,15 @@ class Link:
                     c.close()
                 rep = {"ok": True, "forgot": n}
                 log("forgot", n, "phone(s)")
+            elif op == "set_location":                  # from the screen app's Location card (G)
+                rep = self.set_location(req, {"name": "Pi screen"})
+                rep["ok"] = bool(rep.get("ok"))
             elif op == "list":
                 rep = {"ok": True, "phones": [{"name": r["name"], "created": r["created"], "last": r["last"]}
                                               for r in self.tokens.tokens.values()], "connected": len(self.conns)}
             else:
                 rep = {"ok": False, "error": "unknown op"}
-        except (ValueError, asyncio.TimeoutError, ConnectionError) as e:
+        except (ValueError, OSError, asyncio.TimeoutError) as e:
             rep = {"ok": False, "error": str(e)}
         writer.write((json.dumps(rep) + "\n").encode())
         try:
@@ -427,13 +430,13 @@ class Link:
             writer.close()
 
 
-def control_request(op, path=CTL, timeout=5):
+def control_request(op, path=CTL, timeout=5, **extra):
     """Ask the running service over its Unix socket. Used by the ADS-B screen and adsb-pair."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
         s.connect(path)
-        s.sendall((json.dumps({"op": op}) + "\n").encode())
+        s.sendall((json.dumps(dict(extra, op=op)) + "\n").encode())
         buf = b""
         while not buf.endswith(b"\n"):
             chunk = s.recv(4096)

@@ -4,7 +4,7 @@ background decoder (adsb-readsb). Receive only. Light on purpose for the Pi Zero
 when you press something, and sleeps in between.
 
 Keys: Up/Down select a plane, PgUp/PgDn page, + and - radar range, S change the sort, L show labels, P pair a phone
-(shows a QR code for the WingSpy iPhone app), Esc quit to the launcher. Mouse: click a plane on the radar or a row in the table, wheel changes the range."""
+(shows a QR code for the WingSpy iPhone app), G set the receiver location, Esc quit to the launcher. Mouse: click a plane on the radar or a row in the table, wheel changes the range."""
 import math
 import os
 import signal
@@ -15,7 +15,7 @@ import pygame
 
 import adsb_data
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 SW, SH = 1280, 720
 BG, PANEL, GRID, FG, DIM = (10, 14, 22), (18, 24, 36), (40, 56, 80), (225, 232, 245), (125, 138, 160)
 ACCENT, SEL, WARN, BAD = (90, 200, 250), (255, 214, 90), (240, 170, 90), (240, 80, 80)
@@ -76,6 +76,7 @@ class App:
         self.dots = []                  # (x, y, hex) of planes drawn on the radar, for clicks
         self.center = None
         self.pair = None                # (qr surface or None, url, error text, until) while the pairing card shows
+        self.loc = None                 # {"text", "msg", "color", "close_at"} while the Location card shows
 
     # ---- data ----
     def refresh(self):
@@ -131,12 +132,60 @@ class App:
                 err = "QR library missing (python3-qrcode); pairing link: " + url
         self.pair = (surf, url, err, time.time() + 600)
 
-    def key(self, k):
+    # ---- receiver location (G) ----
+    def open_location(self):
+        h = self.snap.home if self.snap else None
+        self.loc = {"text": "%.4f, %.4f" % h if h else "", "msg": "", "color": DIM, "close_at": 0}
+
+    def save_location(self):
+        st = self.loc
+        try:
+            parts = st["text"].replace(",", " ").split()
+            if len(parts) != 2:
+                raise ValueError
+            lat, lon = float(parts[0]), float(parts[1])
+        except ValueError:
+            st.update(msg="Type latitude, longitude, e.g. 36.7468, -119.7726", color=WARN)
+            return
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            st.update(msg="Latitude -90..90, longitude -180..180", color=WARN)
+            return
+        try:
+            import adsb_link
+            rep = adsb_link.control_request("set_location", lat=lat, lon=lon)
+            if not rep.get("ok"):
+                raise OSError(rep.get("error", "not accepted"))
+        except Exception as e:                                       # phone link service not running...
+            log("set location:", e)
+            st.update(msg="Could not save (is adsb-link running?): %s" % e, color=BAD)
+            return
+        log("location set to %.4f, %.4f" % (lat, lon))
+        st.update(msg="Saved %.4f, %.4f. The decoder restarts (a few seconds)." % (lat, lon), color=(120, 220, 140),
+                  close_at=time.time() + 3)
+
+    def location_key(self, k, ch):
+        st = self.loc
+        if k == pygame.K_ESCAPE:
+            self.loc = None
+        elif k in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            self.save_location()
+        elif k == pygame.K_BACKSPACE:
+            st["text"] = st["text"][:-1]
+        elif ch and ch in "0123456789.,- " and len(st["text"]) < 40:
+            st["text"] += ch
+
+    def key(self, k, ch=""):
+        if self.loc:
+            self.location_key(k, ch)
+            return None
         if self.pair:                                                # any key closes the pairing card
             self.pair = None
             return None
         if k == pygame.K_p:
             self.start_pairing()
+            return None
+        if k == pygame.K_g:
+            self.open_location()
             return None
         if k in (pygame.K_ESCAPE, pygame.K_q):
             return 0
@@ -161,6 +210,13 @@ class App:
         return None
 
     def click(self, x, y, button):
+        if self.loc:
+            r = self.loc.get("rects", {})
+            if r.get("save") and r["save"].collidepoint(x, y):
+                self.save_location()
+            elif r.get("cancel") and r["cancel"].collidepoint(x, y):
+                self.loc = None
+            return
         if self.pair:
             self.pair = None
             return
@@ -224,7 +280,7 @@ class App:
             return
         pygame.draw.circle(self.scr, FG, (RCX, RCY), 3)
         if not self.snap.home:
-            self.text(self.f_sm, "no receiver location set: centred on the planes", WARN, RCX - RR + 10, RCY + RR - 4)
+            self.text(self.f_sm, "no receiver location set (G to set it): centred on the planes", WARN, RCX - RR + 10, RCY + RR - 4)
         clip = pygame.Rect(RCX - RR, RCY - RR, 2 * RR, 2 * RR)
         selected = None
         for p in self.snap.planes:
@@ -304,7 +360,7 @@ class App:
                 self.text(self.f_mid, p.emergency(), BAD, SW - 24, y, right=True)
         else:
             self.text(self.f_mid, "Click a plane or use Up/Down for details", DIM, 24, y)
-        self.text(self.f_sm, "Up/Down select   PgUp/PgDn page   +/- range (%d nm)   S sort   L labels   P pair phone   Esc launcher"
+        self.text(self.f_sm, "Up/Down select   PgUp/PgDn page   +/- range (%d nm)   S sort   L labels   P pair phone   G location   Esc launcher"
                   % RANGES[self.range_i], DIM, 24, SH - 34)
         self.text(self.f_sm, "v" + VERSION, DIM, SW - 24, SH - 34, right=True)
 
@@ -328,6 +384,35 @@ class App:
                 self.text(self.f_sm, err[60:150], WARN, card.x + 24, card.y + 124)
         self.text(self.f_sm, "Any key or click closes this", DIM, card.x + 24, card.bottom - 30)
 
+    def draw_location(self):
+        st = self.loc
+        if st["close_at"] and time.time() > st["close_at"]:
+            self.loc = None
+            return
+        card = pygame.Rect(SW // 2 - 330, 170, 660, 330)
+        pygame.draw.rect(self.scr, PANEL, card, border_radius=12)
+        pygame.draw.rect(self.scr, ACCENT, card, 2, border_radius=12)
+        self.text(self.f_big, "Receiver location", FG, card.x + 24, card.y + 18)
+        h = self.snap.home if self.snap else None
+        self.text(self.f_sm, "Now: " + ("%.4f, %.4f" % h if h else "not set"), DIM, card.x + 24, card.y + 64)
+        self.text(self.f_sm, "Latitude, longitude in degrees (south and west are negative):", DIM, card.x + 24, card.y + 96)
+        box = pygame.Rect(card.x + 24, card.y + 122, card.w - 48, 48)
+        pygame.draw.rect(self.scr, BG, box, border_radius=6)
+        pygame.draw.rect(self.scr, SEL, box, 2, border_radius=6)
+        w = self.text(self.f_big, st["text"], FG, box.x + 12, box.y + 10)
+        if int(time.time() * 2) % 2 == 0:
+            pygame.draw.line(self.scr, FG, (box.x + 14 + w, box.y + 10), (box.x + 14 + w, box.bottom - 10), 2)
+        if st["msg"]:
+            self.text(self.f_sm, st["msg"][:80], st["color"], card.x + 24, card.y + 184)
+        save = pygame.Rect(card.right - 284, card.bottom - 72, 120, 44)
+        cancel = pygame.Rect(card.right - 144, card.bottom - 72, 120, 44)
+        for r, lbl, c in ((save, "Save", ACCENT), (cancel, "Cancel", DIM)):
+            pygame.draw.rect(self.scr, c, r, 2, border_radius=8)
+            img = self.f_mid.render(lbl, True, c)
+            self.scr.blit(img, img.get_rect(center=r.center))
+        st["rects"] = {"save": save, "cancel": cancel}
+        self.text(self.f_sm, "Enter saves, Esc cancels", DIM, card.x + 24, card.bottom - 58)
+
     def draw(self):
         self.scr.fill(BG)
         self.draw_header()
@@ -336,6 +421,8 @@ class App:
         self.draw_details()
         if self.pair:
             self.draw_pairing()
+        if self.loc:
+            self.draw_location()
         pygame.display.flip()
 
 
@@ -375,7 +462,7 @@ def main():
             if e.type == pygame.QUIT:
                 code = 0
             elif e.type == pygame.KEYDOWN:
-                code = app.key(e.key)
+                code = app.key(e.key, e.unicode)
                 dirty = True
             elif e.type == pygame.MOUSEBUTTONDOWN:
                 app.click(e.pos[0], e.pos[1], e.button)

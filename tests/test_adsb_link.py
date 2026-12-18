@@ -195,6 +195,20 @@ class LinkTests(unittest.TestCase):
         r = subprocess.run([sys.executable, helper, loc, conf], capture_output=True, text=True)
         self.assertIn("unchanged", r.stdout)
 
+    def test_set_location_from_screen_over_control_socket(self):
+        async def body(link, port):
+            run = asyncio.get_running_loop().run_in_executor
+            bad = await run(None, lambda: adsb_link.control_request("set_location", self.ctl, lat=99, lon=1))
+            ok = await run(None, lambda: adsb_link.control_request("set_location", self.ctl, lat=36.75, lon=-119.77))
+            return bad, ok
+        bad, ok = self.run_with_server(body)
+        self.assertFalse(bad["ok"])
+        self.assertIn("range", bad["error"])
+        self.assertTrue(ok["ok"])
+        with open(os.path.join(self.d, "location.json")) as f:
+            d = json.load(f)
+        self.assertEqual((d["lat"], d["lon"], d["by"]), (36.75, -119.77, "Pi screen"))
+
     def test_lockout_after_five_bad_tries(self):
         async def body(link, port):
             for i in range(5):
