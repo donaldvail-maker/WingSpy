@@ -1,0 +1,125 @@
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "adsb"))
+import adsb_data  # noqa: E402
+
+HOME = (37.70, -122.20)
+
+
+def write(d, aircraft, now=None, home=HOME, messages=1000):
+    with open(os.path.join(d, "aircraft.json"), "w") as f:
+        json.dump({"now": now or time.time(), "messages": messages, "aircraft": aircraft}, f)
+    if home:
+        with open(os.path.join(d, "receiver.json"), "w") as f:
+            json.dump({"lat": home[0], "lon": home[1]}, f)
+
+
+class AdsbDataTests(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def test_distance_and_bearing(self):
+        # one degree of latitude is 60 nautical miles, due north
+        self.assertAlmostEqual(adsb_data.distance_nm(37, -122, 38, -122), 60.0, delta=0.2)
+        self.assertAlmostEqual(adsb_data.bearing_deg(37, -122, 38, -122), 0.0, delta=0.1)
+        self.assertAlmostEqual(adsb_data.bearing_deg(37, -122, 37, -121), 90.0, delta=1.0)
+
+    def test_no_data_says_why(self):
+        s = adsb_data.read(self.d)
+        self.assertFalse(s.ok)
+        self.assertIn("adsb-readsb", s.error)
+
+    def test_stale_file_is_flagged(self):
+        write(self.d, [], now=time.time() - 120)
+        s = adsb_data.read(self.d)
+        self.assertFalse(s.ok)
+        self.assertIn("old", s.error)
+
+    def test_parse_and_sort(self):
+        write(self.d, [
+            {"hex": "a1", "flight": "FAR1  ", "alt_baro": 30000, "lat": HOME[0] + 0.5, "lon": HOME[1], "seen": 1},
+            {"hex": "a2", "flight": "NEAR1 ", "alt_baro": 5000, "lat": HOME[0] + 0.1, "lon": HOME[1], "seen": 2},
+            {"hex": "a3", "alt_baro": "ground", "seen": 0.5},                      # no position, on the ground
+            {"hex": "a4", "flight": "OLD", "alt_baro": 9000, "seen": 300},         # stale: dropped
+            {"hex": "~a5", "flight": "TISB", "alt_baro": 7000, "lat": HOME[0], "lon": HOME[1] + 0.2, "seen": 1,
+             "squawk": "7700"},
+        ])
+        s = adsb_data.read(self.d)
+        self.assertTrue(s.ok)
+        self.assertEqual(s.home, HOME)
+        self.assertEqual(sorted(p.hex for p in s.planes), ["a1", "a2", "a3", "a5"])
+        self.assertEqual(s.with_pos, 3)
+        by = {p.hex: p for p in s.planes}
+        self.assertAlmostEqual(by["a2"].dist, 6.0, delta=0.1)
+        self.assertTrue(by["a3"].ground)
+        self.assertIsNone(by["a3"].alt)
+        self.assertEqual(by["a3"].label(), "A3")                  # no callsign: the hex address
+        self.assertEqual(by["a5"].emergency(), "EMERGENCY")
+        self.assertEqual([p.hex for p in adsb_data.sort_planes(s.planes, "distance")], ["a2", "a5", "a1", "a3"])
+        self.assertEqual([p.hex for p in adsb_data.sort_planes(s.planes, "altitude")][:3], ["a1", "a5", "a2"])
+        self.assertEqual(adsb_data.sort_planes(s.planes, "recent")[0].hex, "a3")
+
+    def test_no_location_gives_no_distance(self):
+        write(self.d, [{"hex": "b1", "lat": 37.0, "lon": -122.0, "seen": 1}], home=None)
+        s = adsb_data.read(self.d)
+        self.assertIsNone(s.home)
+        self.assertIsNone(s.planes[0].dist)
+
+    def test_old_position_not_drawn(self):
+        write(self.d, [{"hex": "c1", "lat": 37.0, "lon": -122.0, "seen": 1, "seen_pos": 200}])
+        self.assertIsNone(adsb_data.read(self.d).planes[0].lat)
+
+
+class AdsbScreenTests(unittest.TestCase):
+    """The screen starts, draws a radar and table from sample data, takes keys and clicks, and quits with 0."""
+
+    def test_draw_keys_and_quit(self):
+        try:
+            import pygame
+        except ImportError:
+            self.skipTest("pygame not installed")
+        d = tempfile.mkdtemp()
+        try:
+            write(d, [{"hex": "a%d" % i, "flight": "T%d" % i, "alt_baro": 1000 * i, "gs": 200, "track": 10 * i,
+                       "lat": HOME[0] + 0.05 * i, "lon": HOME[1], "seen": 1} for i in range(30)])
+            os.environ["SDL_VIDEODRIVER"] = "dummy"
+            adsb_data.JSON_DIR = d
+            import adsb_main
+            pygame.display.init()
+            pygame.font.init()
+            app = adsb_main.App(pygame.display.set_mode((adsb_main.SW, adsb_main.SH)))
+            app.refresh()
+            app.draw()
+            self.assertEqual(len(app.rows), 30)
+            for _ in range(25):
+                app.key(pygame.K_DOWN)
+            self.assertEqual(app.sel, app.rows[24].hex)
+            self.assertGreater(app.top, 0)                          # scrolled to keep the selection in view
+            app.key(pygame.K_MINUS)
+            self.assertEqual(adsb_main.RANGES[app.range_i], 100)
+            app.key(pygame.K_s)
+            self.assertEqual(adsb_data.SORTS[app.sort_i], "altitude")
+            x, y, h = app.dots[0] if app.dots else (0, 0, None)
+            app.draw()
+            x, y, h = app.dots[0]
+            app.click(int(x), int(y), 1)
+            self.assertEqual(app.sel, h)
+            app.draw()
+            self.assertEqual(app.key(pygame.K_ESCAPE), 0)
+        finally:
+            adsb_data.JSON_DIR = "/run/adsb"
+            pygame.quit()
+            shutil.rmtree(d, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

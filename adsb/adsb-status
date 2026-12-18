@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Quick check of the ADS-B decoder: is it running, how many planes, the nearest few.  adsb-status [--watch]"""
+import json, subprocess, sys, time
+
+PATH = "/run/adsb/aircraft.json"
+
+
+def once():
+    state = subprocess.run(["systemctl", "is-active", "adsb-readsb"], capture_output=True, text=True).stdout.strip()
+    print("decoder:", state or "unknown")
+    try:
+        with open(PATH) as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        print("no aircraft data yet (%s)" % e)
+        return
+    planes = data.get("aircraft", [])
+    age = time.time() - data.get("now", time.time())
+    pos = [p for p in planes if "lat" in p]
+    print("planes: %d heard, %d with position, %d messages, data %.0f s old"
+          % (len(planes), len(pos), data.get("messages", 0), age))
+    for p in sorted(planes, key=lambda p: p.get("seen", 99))[:10]:
+        alt = p.get("alt_baro", p.get("altitude", ""))
+        print("  %-6s %-8s alt %-6s spd %-4s rssi %s" % (p.get("hex", "?"), (p.get("flight") or "").strip() or "-",
+              alt, p.get("gs", p.get("speed", "")), p.get("rssi", "")))
+
+
+if __name__ == "__main__":
+    if "--watch" in sys.argv:
+        while True:
+            print("\033[2J\033[H", end="")
+            once()
+            time.sleep(2)
+    else:
+        once()

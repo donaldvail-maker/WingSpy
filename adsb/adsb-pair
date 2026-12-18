@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Pair the WingSpy iPhone app from an SSH session:  sudo adsb-pair        (QR code in the terminal + the link)
+                                                  sudo adsb-pair --list  (paired phones)
+                                                  sudo adsb-pair --forget (unpair every phone)"""
+import sys
+import time
+
+sys.path.insert(0, "/opt/apps/adsb")
+import adsb_link  # noqa: E402
+
+op = {"--list": "list", "--forget": "forget"}.get(sys.argv[1] if len(sys.argv) > 1 else "", "newcode")
+try:
+    rep = adsb_link.control_request(op)
+except OSError as e:
+    sys.exit("phone link not reachable (%s): is adsb-link running? try sudo" % e)
+if op == "newcode":
+    try:
+        import qrcode
+        q = qrcode.QRCode(border=1)
+        q.add_data(rep["url"])
+        q.print_ascii(invert=True)
+    except ImportError:
+        pass
+    print(rep["url"])
+    print("Scan it with the WingSpy app. Single use, expires in %d minutes." % (rep["expires"] // 60))
+elif op == "list":
+    for p in rep["phones"]:
+        print("%-40s paired %s  last seen %s" % (p["name"], time.strftime("%Y-%m-%d", time.localtime(p["created"])),
+                                                time.strftime("%Y-%m-%d %H:%M", time.localtime(p["last"]))))
+    print("%d paired, %d connected now" % (len(rep["phones"]), rep["connected"]))
+else:
+    print("forgot %d phone(s)" % rep["forgot"])
