@@ -20,7 +20,7 @@ import pygame
 
 import wingspy_data
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 SW, SH = 1280, 720
 # Dashboard palette, same family as MeshTerm's dashboard (minimal skin)
 BG, PANEL, EDGE, GRID = (27, 31, 44), (37, 42, 58), (56, 62, 82), (58, 70, 96)
@@ -200,6 +200,9 @@ class App:
         self.max_range = 0.0            # farthest plane seen since the app started (nm)
         self.radar_bg = {}              # cached radar background per range
         self.base = None                # cached screen background (panels)
+        self.glyphs = {}                # (font, text, colour) -> rendered text, reused between frames
+        self.boxes = {}                 # (w, h, rgba, radius, border) -> translucent rounded box
+        self.trail_layer = None         # one transparent layer for all trails, cleared each frame
         cfg = load_settings()
         self.range_i = RANGES.index(cfg["range_nm"]) if cfg.get("range_nm") in RANGES else RANGES.index(50)
         self.sort_i = wingspy_data.SORTS.index(cfg["sort"]) if cfg.get("sort") in wingspy_data.SORTS else 0
@@ -424,8 +427,31 @@ class App:
                             self.top = max(0, i - ROWS // 2)
 
     # ---- drawing ----
+    def render(self, font, s, color):
+        """Rendered text from a cache: most labels are the same every second, and rendering is the costly part."""
+        key = (font, s, color)
+        img = self.glyphs.get(key)
+        if img is None:
+            if len(self.glyphs) > 800:
+                self.glyphs.clear()
+            img = self.glyphs[key] = font.render(s, True, color)
+        return img
+
+    def box(self, w, h, rgba, radius, border=None):
+        """A translucent rounded box, made once per size and colour."""
+        key = (w, h, rgba, radius, border)
+        b = self.boxes.get(key)
+        if b is None:
+            if len(self.boxes) > 300:
+                self.boxes.clear()
+            b = self.boxes[key] = pygame.Surface((w, h), pygame.SRCALPHA)
+            pygame.draw.rect(b, rgba, (0, 0, w, h), border_radius=radius)
+            if border:
+                pygame.draw.rect(b, border, (0, 0, w, h), 2, border_radius=radius)
+        return b
+
     def text(self, font, s, color, x, y, right=False, center=False):
-        img = font.render(s, True, color)
+        img = self.render(font, s, color)
         if center:
             self.scr.blit(img, (x - img.get_width() // 2, y))
         else:
@@ -474,11 +500,8 @@ class App:
             r = pygame.Rect(8, y, RAIL - 16, step - 10)
             on = (k == "F2" and self.pair) or (k == "F3" and self.loc) or (k == "F5" and self.labels)
             if on or r.collidepoint(mp):
-                hl = pygame.Surface(r.size, pygame.SRCALPHA)
-                pygame.draw.rect(hl, (*ACCENT, 40 if on else 18), (0, 0, *r.size), border_radius=14)
-                if on:
-                    pygame.draw.rect(hl, (*ACCENT, 120), (0, 0, *r.size), 2, border_radius=14)
-                self.scr.blit(hl, r.topleft)
+                self.scr.blit(self.box(r.w, r.h, (*ACCENT, 40 if on else 18), 14, (*ACCENT, 120) if on else None),
+                              r.topleft)
             col = ACCENT if on else DIM
             self.rail_icon(k, r.centerx, r.y + 30, col)
             self.text(self.f["tiny"], lab, col, r.centerx, r.y + 52, center=True)
@@ -516,12 +539,10 @@ class App:
             d.polygon(self.scr, c, [(x - 12, y), (x - 4, y - 7), (x - 4, y + 7)])
 
     def pill(self, x, y, s, color, dot=True):
-        img = self.f["tinyb"].render(s, True, color)
+        img = self.render(self.f["tinyb"], s, color)
         w = img.get_width() + (30 if dot else 18)
         r = pygame.Rect(x, y, w, 22)
-        bg = pygame.Surface(r.size, pygame.SRCALPHA)
-        pygame.draw.rect(bg, (*color, 38), (0, 0, *r.size), border_radius=11)
-        self.scr.blit(bg, r.topleft)
+        self.scr.blit(self.box(r.w, r.h, (*color, 38), 11), r.topleft)
         if dot:
             pygame.draw.circle(self.scr, color, (x + 12, y + 11), 4)
         self.scr.blit(img, (x + (22 if dot else 9), y + 4))
@@ -650,7 +671,10 @@ class App:
                 continue
             drawn.append((p, x, y))
             self.dots.append((x, y, p.hex))
-        trail = pygame.Surface((2 * RR, 2 * RR), pygame.SRCALPHA)       # all trails on one layer, faded
+        if self.trail_layer is None:
+            self.trail_layer = pygame.Surface((2 * RR, 2 * RR), pygame.SRCALPHA)
+        trail = self.trail_layer                                         # all trails on one layer, faded
+        trail.fill((0, 0, 0, 0))
         ox, oy = RCX - RR, RCY - RR
         for p, x, y in drawn:
             pts = [self.to_xy(*ll) for ll in self.trails.get(p.hex, [])] + [(x, y)]
@@ -696,15 +720,13 @@ class App:
     def draw_tag(self, p, x, y, color, boxes, force=False):
         """Callsign and flight level on a small dark tag next to the plane; skipped when it would overlap another."""
         fl = "" if p.alt is None else "  %03d" % (p.alt // 100)
-        img = self.f["tinyb"].render(p.label() + fl, True, color)
+        img = self.render(self.f["tinyb"], p.label() + fl, color)
         r = pygame.Rect(int(x) + 12, int(y) - 22, img.get_width() + 12, 18)
         if not force:
             if math.hypot(r.right - RCX, r.centery - RCY) > RR - 6 or r.collidelist(boxes) >= 0:
                 return
         boxes.append(r)
-        bg = pygame.Surface(r.size, pygame.SRCALPHA)
-        pygame.draw.rect(bg, (12, 15, 24, 200), (0, 0, *r.size), border_radius=5)
-        self.scr.blit(bg, r.topleft)
+        self.scr.blit(self.box(r.w, r.h, (12, 15, 24, 200), 5), r.topleft)
         self.scr.blit(img, (r.x + 6, r.y + 2))
 
     def draw_legend(self):
@@ -824,9 +846,7 @@ class App:
 
     # ---- overlays ----
     def card(self, r, title):
-        shade = pygame.Surface((SW, SH), pygame.SRCALPHA)
-        shade.fill((8, 10, 18, 150))
-        self.scr.blit(shade, (0, 0))
+        self.scr.blit(self.box(SW, SH, (8, 10, 18, 150), 0), (0, 0))
         pygame.draw.rect(self.scr, PANEL, r, border_radius=14)
         pygame.draw.rect(self.scr, ACCENT, r, 2, border_radius=14)
         self.text(self.f["big"], title, FG, r.x + 24, r.y + 18)
@@ -904,7 +924,16 @@ def main():
     pygame.font.init()
     dummy = os.environ.get("SDL_VIDEODRIVER") == "dummy"
     try:
-        scr = pygame.display.set_mode((SW, SH), 0 if dummy else pygame.FULLSCREEN | pygame.SCALED)
+        # On a monitor that is already 1280x720 draw straight to it; scaling (SCALED) needs a GL context and a
+        # texture upload every frame, which costs memory and CPU on a Pi Zero. WINGSPY_SCALED=1 forces scaling.
+        native = False
+        try:
+            native = (SW, SH) in pygame.display.get_desktop_sizes()
+        except (AttributeError, pygame.error):
+            pass
+        flags = 0 if dummy else (pygame.FULLSCREEN if native and os.environ.get("WINGSPY_SCALED") != "1"
+                                 else pygame.FULLSCREEN | pygame.SCALED)
+        scr = pygame.display.set_mode((SW, SH), flags)
     except pygame.error as e:
         log("display open failed:", e)
         return 2
