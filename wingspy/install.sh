@@ -1,6 +1,6 @@
 #!/bin/sh
-# ADS-B decoder for BandWagon: runs readsb in the background on the ADSBexchange dongle (1090 MHz), so planes are
-# decoded whichever launcher app is on screen. Safe to run again.
+# ADS-B decoder for BandWagon: runs readsb on the ADSBexchange dongle (1090 MHz) while the WingSpy app is open (only
+# the open app holds a dongle). Safe to run again.
 #
 #   sudo wingspy/install.sh                     pick the dongle by itself (works when exactly one RTL-SDR is plugged in)
 #   sudo wingspy/install.sh --serial 00001090   use the dongle with this serial (see: wingspy/install.sh --list)
@@ -77,7 +77,8 @@ if [ "$ACTION" = uninstall ]; then
     systemctl disable --now wingspy-readsb wingspy-link wingspy-location.path wingspy-update.timer 2>/dev/null || true
     rm -f "$UNIT" /etc/systemd/system/wingspy-link.service /usr/local/bin/wingspy-pair /usr/local/sbin/wingspy-apply-location \
         /etc/systemd/system/wingspy-location.service /etc/systemd/system/wingspy-location.path \
-        /etc/systemd/system/wingspy-update.service /etc/systemd/system/wingspy-update.timer /usr/local/sbin/wingspy-update
+        /etc/systemd/system/wingspy-update.service /etc/systemd/system/wingspy-update.timer /usr/local/sbin/wingspy-update \
+        /etc/sudoers.d/wingspy
     rm -rf /opt/apps/wingspy
     systemctl daemon-reload
     if [ -f "$CONF" ]; then
@@ -234,7 +235,14 @@ WantedBy=multi-user.target
 LINKEOF
 for L in /opt/bandwagon-launcher /opt/sdrterm-launcher; do [ -f "$L/launcher.py" ] && { python3 "$L/launcher.py" --validate "$APP" || true; break; }; done
 systemctl daemon-reload
-systemctl enable --now wingspy-readsb
+# the decoder runs only while WingSpy is open (wingspy-start starts and stops it, app.json's "stop" stops it before
+# another app starts), so only the open app holds a dongle; the screen app's user may start/stop just this service
+systemctl disable wingspy-readsb 2>/dev/null || true
+printf 'bandwagon ALL=(root) NOPASSWD: /usr/bin/systemctl start wingspy-readsb, /usr/bin/systemctl stop wingspy-readsb\n' \
+    > /etc/sudoers.d/wingspy
+chmod 440 /etc/sudoers.d/wingspy
+visudo -cf /etc/sudoers.d/wingspy >/dev/null || { rm -f /etc/sudoers.d/wingspy; echo "sudoers check failed"; exit 1; }
+if pgrep -f wingspy_main.py >/dev/null; then systemctl restart wingspy-readsb; else systemctl stop wingspy-readsb; fi
 # the WingSpy app can set the receiver location: wingspy-link writes it to a file, this root unit applies it
 install -m 755 "$SRC/wingspy-apply-location" /usr/local/sbin/wingspy-apply-location
 cat > /etc/systemd/system/wingspy-location.service <<LOCEOF
@@ -292,7 +300,7 @@ systemctl enable --now wingspy-update.timer
 systemctl enable wingspy-link
 systemctl restart wingspy-link
 sleep 3
-systemctl --no-pager --lines=5 status wingspy-readsb || true
+systemctl --no-pager --lines=5 status wingspy-readsb || true   # inactive unless WingSpy is open
 echo
 echo "ADS-B decoder installed on dongle $SERIAL, screen app in $APP (pick WingSpy in the launcher menu)."
 echo "Check the decoder with: wingspy-status"

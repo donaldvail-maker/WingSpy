@@ -2,8 +2,10 @@
 
 Two parts: the decoder and the screen app.
 
-**Decoder.** `readsb` runs in the background on the ADSBexchange dongle and writes the
-planes it hears to `/run/wingspy/aircraft.json` (in RAM, once a second), whichever launcher app is on screen.
+**Decoder.** `readsb` runs on the ADSBexchange dongle only while the WingSpy app is open (`wingspy-start` starts
+and stops it, and app.json's `stop` stops it before another app starts), so only the open app holds the dongle. It
+writes the planes it hears to `/run/wingspy/aircraft.json` (in RAM, once a second). While another app is on screen
+the decoder is off and the iPhone app sees no planes.
 
 ```
 wingspy/install.sh --list            # dongles plugged in

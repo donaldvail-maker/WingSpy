@@ -1,4 +1,19 @@
 #!/bin/sh
-# Launcher entry point for the ADS-B app. exec keeps one process so the launcher's stop reaches it.
+# Launcher entry point for WingSpy. The decoder (wingspy-readsb) runs only while WingSpy is open, so the ADS-B
+# dongle is free whenever another app is on screen: start it, run the screen app, stop it again when the app ends.
+# (app.json's "stop" also stops it before the launcher starts another app, in case this script was killed.)
 cd "$(dirname "$0")" || exit 1
-exec /usr/bin/python3 -u wingspy_main.py "$@"
+decoder() {
+    if [ "$(id -u)" = 0 ]; then systemctl "$1" wingspy-readsb; else sudo -n /usr/bin/systemctl "$1" wingspy-readsb; fi
+}
+decoder start || echo "[wingspy] could not start the decoder (wingspy-readsb)"
+/usr/bin/python3 -u wingspy_main.py "$@" &
+pid=$!
+trap 'kill -TERM $pid 2>/dev/null' TERM INT HUP          # the launcher's stop reaches the app
+code=0
+while kill -0 "$pid" 2>/dev/null; do
+    wait "$pid"
+    code=$?
+done
+decoder stop || true
+exit "$code"

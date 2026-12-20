@@ -38,7 +38,7 @@ def main():
     os.replace(CONF + ".tmp", CONF)
     print("location set to %.4f, %.4f; restarting the decoder" % (lat, lon))
     if len(sys.argv) <= 2:                              # tests pass their own paths and skip the restart
-        subprocess.run(["systemctl", "restart", "wingspy-readsb"], check=False)
+        subprocess.run(["systemctl", "try-restart", "wingspy-readsb"], check=False)   # only if WingSpy is open
     return 0
 
 

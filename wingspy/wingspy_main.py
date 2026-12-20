@@ -20,7 +20,7 @@ import pygame
 
 import wingspy_data
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 SW, SH = 1280, 720
 # Dashboard palette, same family as MeshTerm's dashboard (minimal skin)
 BG, PANEL, EDGE, GRID = (27, 31, 44), (37, 42, 58), (56, 62, 82), (58, 70, 96)

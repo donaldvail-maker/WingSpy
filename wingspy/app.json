@@ -3,6 +3,7 @@
   "name": "WingSpy",
   "description": "Planes overhead on 1090 MHz: radar and table",
   "exec": "/opt/apps/wingspy/wingspy-start",
+  "stop": "/usr/bin/systemctl stop wingspy-readsb",
   "needs": ["display"],
   "user": "bandwagon",
   "groups": ["video", "input", "render"],

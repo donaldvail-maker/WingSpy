@@ -162,13 +162,15 @@ def healthy(ver, wait=45):
     if r.returncode:
         log("health: app does not compile:", r.stderr.strip()[-200:])
         return False
+    # the decoder runs only while WingSpy is open: only then must it be up and writing planes data
+    app_open = subprocess.run(["pgrep", "-f", "wingspy_main.py"], capture_output=True).returncode == 0
     deadline = time.time() + wait
     while True:
-        bad = [u for u in ("wingspy-readsb", "wingspy-link")
+        bad = [u for u in (("wingspy-readsb", "wingspy-link") if app_open else ("wingspy-link",))
                if subprocess.run(["systemctl", "is-active", "--quiet", u]).returncode]
-        fresh = False
+        fresh = not app_open
         try:
-            fresh = time.time() - os.path.getmtime("/run/wingspy/aircraft.json") < 15
+            fresh = fresh or time.time() - os.path.getmtime("/run/wingspy/aircraft.json") < 15
         except OSError:
             pass
         if not bad and fresh:
